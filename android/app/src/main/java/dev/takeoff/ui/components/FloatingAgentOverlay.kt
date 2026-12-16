@@ -83,14 +83,13 @@ fun FloatingAgentOverlay(
     }
 
     var manuallyCollapsed by remember { mutableStateOf(false) }
-    val hasExpandableContent = userTranscript.isNotBlank() ||
-        modelTranscript.isNotBlank() ||
-        statusText.equals("Listening", ignoreCase = true) ||
-        statusText.startsWith("Speaking", ignoreCase = true)
-    val isExpanded = hasExpandableContent && !manuallyCollapsed
-
+    val isListening = statusText.equals("Listening", ignoreCase = true)
     val isSpeaking = statusText.startsWith("Speaking", ignoreCase = true)
     val isActing = statusText.startsWith("Action", ignoreCase = true)
+    val hasExpandableContent = userTranscript.isNotBlank() ||
+        (modelTranscript.isNotBlank() && isSpeaking) ||
+        isListening
+    val isExpanded = hasExpandableContent && !manuallyCollapsed
 
     val glowColor by animateColorAsState(
         targetValue = when {
@@ -300,7 +299,9 @@ fun FloatingAgentOverlay(
                                 ) {
                                     val primaryLine = when {
                                         userTranscript.isNotBlank() -> userTranscript
-                                        else -> "Listening in English..."
+                                        isListening -> "Listening in English..."
+                                        modelTranscript.isNotBlank() -> modelTranscript
+                                        else -> statusText
                                     }
                                     Text(
                                         text = primaryLine,

@@ -19,7 +19,7 @@ class GeminiLiveClientTest {
         val genConfig = setup.getJSONObject("generationConfig")
         val modalities = genConfig.getJSONArray("responseModalities")
         assertEquals("AUDIO", modalities.getString(0))
-        assertEquals("LOW", genConfig.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertEquals("MINIMAL", genConfig.getJSONObject("thinkingConfig").getString("thinkingLevel"))
         val vad = setup.getJSONObject("realtimeInputConfig")
             .getJSONObject("automaticActivityDetection")
         assertEquals(320, vad.getInt("silenceDurationMs"))
