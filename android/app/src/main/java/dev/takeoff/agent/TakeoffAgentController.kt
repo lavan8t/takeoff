@@ -8,6 +8,7 @@ import dev.takeoff.a11y.AgentRuntimeRegistry
 import dev.takeoff.a11y.ChatRole
 import dev.takeoff.a11y.InstalledAppsHelper
 import dev.takeoff.audio.VoicePipeline
+import dev.takeoff.brain.DecisionsClient
 import dev.takeoff.brain.GeminiLiveCallbacks
 import dev.takeoff.brain.GeminiLiveClient
 import dev.takeoff.brain.LiveSessionState
@@ -36,9 +37,16 @@ class TakeoffAgentController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val stuckDetector = StuckLoopDetector(threshold = 3)
     private val undoStack = UndoStack()
+    private val recentActions = mutableListOf<String>()
     private var delayedStopJob: Job? = null
+    private var latestUserGoal: String = ""
+    private var pendingConfirmationForPkg: String? = null
+    private var userConfirmedAfterPrompt: Boolean = false
 
     private val liveClient = GeminiLiveClient(
+        apiKeyProvider = { preferences.currentApiKey() },
+    )
+    private val decisionsClient = DecisionsClient(
         apiKeyProvider = { preferences.currentApiKey() },
     )
 
@@ -71,6 +79,14 @@ class TakeoffAgentController(
         val cleaned = prompt.trim()
         if (cleaned.isEmpty()) return
 
+        if (pendingConfirmationForPkg != null && isAffirmativeConfirmation(cleaned)) {
+            userConfirmedAfterPrompt = true
+        } else if (!isAffirmativeConfirmation(cleaned)) {
+            latestUserGoal = cleaned
+            pendingConfirmationForPkg = null
+            userConfirmedAfterPrompt = false
+        }
+
         if (liveClient.state.value == LiveSessionState.ACTIVE) {
             AgentRuntimeRegistry.setError(null)
             AgentRuntimeRegistry.setStatusText("Thinking")
@@ -84,9 +100,17 @@ class TakeoffAgentController(
     private fun buildPromptWithScreenContext(cleaned: String): String {
         val snap = AgentRuntimeRegistry.latestSnapshot.value
         if (snap != null && snap.packageName.isNotEmpty() && snap.packageName != appContext.packageName) {
-            return "$cleaned\n\n${snap.toUntrustedPromptBlock(limit = 25)}"
+            return "$cleaned\n\n${snap.toUntrustedPromptBlock(limit = 35)}"
         }
         return cleaned
+    }
+
+    private fun isAffirmativeConfirmation(text: String): Boolean {
+        val tokens = text.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotEmpty() }
+            .toSet()
+        return tokens.any { it in CONFIRM_KEYWORDS }
     }
 
     private fun startSession(withVoice: Boolean, initialTextPrompt: String?) {
@@ -122,6 +146,12 @@ class TakeoffAgentController(
 
         stuckDetector.reset()
         undoStack.clear()
+        recentActions.clear()
+        pendingConfirmationForPkg = null
+        userConfirmedAfterPrompt = false
+        if (!initialTextPrompt.isNullOrBlank()) {
+            latestUserGoal = initialTextPrompt
+        }
         AgentRuntimeRegistry.setError(null)
         AgentRuntimeRegistry.setAgentActive(true)
         AgentRuntimeRegistry.setStatusText("Connecting")
@@ -144,9 +174,10 @@ class TakeoffAgentController(
             callbacks = object : GeminiLiveCallbacks {
                 override fun onSetupComplete() {
                     scope.launch {
+                        val activeModelLabel = liveClient.activeModelId.removePrefix("models/")
                         AgentRuntimeRegistry.setStatusText(if (withVoice) "Listening" else "Thinking")
                         AgentRuntimeRegistry.appendLog(
-                            "Live session ready",
+                            "Live ready ($activeModelLabel)",
                             "LiveAPI",
                             isLocal = false,
                             role = ChatRole.SYSTEM,
@@ -188,6 +219,14 @@ class TakeoffAgentController(
                         source = "Voice",
                         finished = finished,
                     )
+                    val fullTurn = AgentRuntimeRegistry.liveUserTranscript.value.trim()
+                    if (fullTurn.isNotEmpty()) {
+                        if (pendingConfirmationForPkg != null && isAffirmativeConfirmation(fullTurn)) {
+                            userConfirmedAfterPrompt = true
+                        } else if (finished && !isAffirmativeConfirmation(fullTurn)) {
+                            latestUserGoal = fullTurn
+                        }
+                    }
                 }
 
                 override fun onModelTranscript(text: String, finished: Boolean) {
@@ -271,6 +310,34 @@ class TakeoffAgentController(
             return
         }
 
+        if (name == "plan_with_decisions") {
+            val goal = args.optString("goal", "").trim().ifEmpty { latestUserGoal }
+            val snapshot = service.readTreeForAgent()
+            val decision = decisionsClient.analyzeScreenAndPlan(
+                goal = goal,
+                snapshot = snapshot,
+                recentActions = recentActions,
+            )
+            if (decision != null) {
+                AgentRuntimeRegistry.appendLog(
+                    "Decisions (${decision.modelUsed}): ${decision.recommendedTool}",
+                    "Decisions",
+                    isLocal = false,
+                    role = ChatRole.ACTION,
+                )
+                val out = decision.toJson()
+                    .put("ui_tree", snapshot.toUntrustedPromptBlock(limit = 35))
+                liveClient.sendToolResponse(callId, name, out)
+            } else {
+                val out = JSONObject()
+                    .put("ok", false)
+                    .put("message", "Decisions planner unavailable; inspect ui_tree directly.")
+                    .put("ui_tree", snapshot.toUntrustedPromptBlock(limit = 35))
+                liveClient.sendToolResponse(callId, name, out)
+            }
+            return
+        }
+
         if (name == "read_ui_tree") {
             val snapshot = service.readTreeForAgent()
             AgentRuntimeRegistry.appendLog(
@@ -282,7 +349,7 @@ class TakeoffAgentController(
                 .put("ok", true)
                 .put("package_name", snapshot.packageName)
                 .put("window_title", snapshot.windowTitle)
-                .put("ui_tree", snapshot.toUntrustedPromptBlock(limit = 25))
+                .put("ui_tree", snapshot.toUntrustedPromptBlock(limit = 35))
             liveClient.sendToolResponse(callId, name, output)
             return
         }
@@ -313,8 +380,24 @@ class TakeoffAgentController(
             return
         }
 
-        val micConfirmed = args.optBoolean("confirmed", false)
+        val requestedConfirmed = args.optBoolean("confirmed", false)
+        val micConfirmed = requestedConfirmed &&
+            pendingConfirmationForPkg != null &&
+            userConfirmedAfterPrompt
         val result = service.executeActionAndSettle(action, micConfirmed = micConfirmed)
+
+        if (!result.success && result.message.contains("requires explicit voice confirmation", ignoreCase = true)) {
+            pendingConfirmationForPkg = result.snapshot.packageName
+            userConfirmedAfterPrompt = false
+        } else if (result.success && micConfirmed) {
+            pendingConfirmationForPkg = null
+            userConfirmedAfterPrompt = false
+        }
+
+        recentActions += "$name(${args.optString("query", args.optString("text", args.optString("direction", "")))}) -> ${if (result.success) "ok" else "fail"}"
+        if (recentActions.size > 12) {
+            recentActions.removeAt(0)
+        }
 
         if (result.success) {
             undoStack.push(TrustBoundary.inverseOf(action))
@@ -327,7 +410,24 @@ class TakeoffAgentController(
             .put("ok", result.success)
             .put("message", result.message)
             .put("stuck_loop_detected", stuck)
-            .put("ui_tree", result.snapshot.toUntrustedPromptBlock(limit = 25))
+            .put("ui_tree", result.snapshot.toUntrustedPromptBlock(limit = 35))
+
+        if (stuck && latestUserGoal.isNotEmpty()) {
+            val hint = decisionsClient.analyzeScreenAndPlan(
+                goal = latestUserGoal,
+                snapshot = result.snapshot,
+                recentActions = recentActions,
+            )
+            if (hint != null) {
+                AgentRuntimeRegistry.appendLog(
+                    "Decisions hint (${hint.modelUsed}): ${hint.recommendedTool}",
+                    "Decisions",
+                    isLocal = false,
+                    role = ChatRole.ACTION,
+                )
+                output.put("decisions_hint", hint.toJson())
+            }
+        }
 
         if (!result.matchedPackage.isNullOrEmpty()) {
             output.put("launched_package", result.matchedPackage)
@@ -367,5 +467,22 @@ class TakeoffAgentController(
         if (!reason.isNullOrBlank()) {
             AgentRuntimeRegistry.appendLog(reason, "System", isLocal = true)
         }
+    }
+
+    companion object {
+        private val CONFIRM_KEYWORDS = setOf(
+            "yes",
+            "yeah",
+            "yep",
+            "confirm",
+            "confirmed",
+            "send",
+            "proceed",
+            "ok",
+            "okay",
+            "sure",
+            "do",
+            "go",
+        )
     }
 }

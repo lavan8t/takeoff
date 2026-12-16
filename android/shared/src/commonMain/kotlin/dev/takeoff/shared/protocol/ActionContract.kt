@@ -121,13 +121,15 @@ object TrustBoundary {
         if (action is AgentAction.Tap) {
             val target = snapshot.findByRef(action.ref)
                 ?: return TrustVerdict.Blocked("Target ref ${action.ref} not found in current tree")
-            val tokens = target.label.lowercase()
+            val combined = "${target.label} ${target.viewId.substringAfterLast('/')}"
+            val tokens = combined.lowercase()
                 .split(Regex("[^a-z0-9]+"))
                 .filter { it.isNotEmpty() }
             val matched = tokens.firstOrNull { it in IRREVERSIBLE_KEYWORDS }
             if (matched != null && !micConfirmed) {
+                val displayName = target.label.ifEmpty { target.viewId.substringAfterLast('/') }
                 return TrustVerdict.RequiresMicConfirmation(
-                    "Irreversible action \"$matched\" on \"${target.label}\" requires explicit voice confirmation"
+                    "Irreversible action \"$matched\" on \"$displayName\" requires explicit voice confirmation"
                 )
             }
         }

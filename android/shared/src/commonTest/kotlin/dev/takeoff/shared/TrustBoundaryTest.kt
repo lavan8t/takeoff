@@ -47,6 +47,23 @@ class TrustBoundaryTest {
 
         val confirmed = TrustBoundary.evaluate(AgentAction.Tap(1), snap, micConfirmed = true)
         assertIs<TrustVerdict.Allowed>(confirmed)
+
+        val idOnlySnap = UiTreeSnapshot(
+            packageName = "com.whatsapp",
+            nodes = listOf(
+                UiNode(
+                    ref = 1,
+                    role = "ImageButton",
+                    label = "",
+                    viewId = "com.whatsapp:id/send",
+                    bounds = UiBounds(10, 10, 110, 60),
+                    clickable = true,
+                ),
+            ),
+        )
+        assertIs<TrustVerdict.RequiresMicConfirmation>(
+            TrustBoundary.evaluate(AgentAction.Tap(1), idOnlySnap, micConfirmed = false),
+        )
     }
 
     @Test

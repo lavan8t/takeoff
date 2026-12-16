@@ -378,12 +378,17 @@ class TakeoffAccessibilityService : AccessibilityService() {
         var ref = nextRef
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val label = sequenceOf(node.text, node.contentDescription, node.hintText)
+        val directLabel = sequenceOf(node.text, node.contentDescription, node.hintText)
             .mapNotNull { it?.toString()?.trim() }
             .firstOrNull { it.isNotEmpty() }
             .orEmpty()
 
         val actionable = node.isClickable || node.isEditable || node.isScrollable
+        val label = if (directLabel.isNotEmpty() || !actionable) {
+            directLabel
+        } else {
+            collectDescendantLabels(node, maxParts = 5)
+        }
         val hasValidBounds = rect.width() > 0 && rect.height() > 0
         if (hasValidBounds && (actionable || label.isNotEmpty())) {
             val assignedRef = ref++
@@ -408,6 +413,31 @@ class TakeoffAccessibilityService : AccessibilityService() {
             ref = walkNode(child, out, refMap, ref)
         }
         return ref
+    }
+
+    private fun collectDescendantLabels(root: AccessibilityNodeInfo, maxParts: Int): String {
+        val parts = LinkedHashSet<String>()
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (parts.size >= maxParts || depth > 5) return
+            if (!node.isVisibleToUser) return
+            val own = sequenceOf(node.text, node.contentDescription, node.hintText)
+                .mapNotNull { it?.toString()?.trim() }
+                .firstOrNull { it.isNotEmpty() }
+            if (!own.isNullOrEmpty()) {
+                parts += own.take(48)
+            }
+            for (i in 0 until node.childCount) {
+                if (parts.size >= maxParts) break
+                val child = node.getChild(i) ?: continue
+                visit(child, depth + 1)
+            }
+        }
+        for (i in 0 until root.childCount) {
+            if (parts.size >= maxParts) break
+            val child = root.getChild(i) ?: continue
+            visit(child, 1)
+        }
+        return parts.joinToString(" | ")
     }
 
     suspend fun executeActionAndSettle(

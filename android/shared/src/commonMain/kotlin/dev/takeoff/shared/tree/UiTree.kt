@@ -33,14 +33,16 @@ data class UiNode(
         get() = clickable || editable || scrollable
 
     fun toPromptLine(): String {
-        val cleanLabel = label.replace("\n", " ").trim().take(80)
+        val cleanLabel = label.replace("\n", " ").trim().take(110)
+        val shortId = viewId.substringAfterLast('/').trim()
+        val idPart = if (shortId.isNotEmpty()) " id=$shortId" else ""
         val flags = buildList {
             if (clickable) add("tap")
             if (editable) add("edit")
             if (scrollable) add("scroll")
             if (focused) add("focused")
         }.joinToString(",")
-        return "[$ref] $role \"$cleanLabel\" (${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}) {$flags}"
+        return "[$ref] $role \"$cleanLabel\"$idPart (${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}) {$flags}"
     }
 }
 
@@ -51,7 +53,7 @@ data class UiTreeSnapshot(
     val nodes: List<UiNode>,
     val timestampMs: Long = 0L,
 ) {
-    fun topActionableNodes(limit: Int = 25): List<UiNode> {
+    fun topActionableNodes(limit: Int = 35): List<UiNode> {
         return nodes
             .asSequence()
             .filter { it.isActionable && !it.bounds.isEmpty }
@@ -59,10 +61,37 @@ data class UiTreeSnapshot(
             .toList()
     }
 
-    fun toUntrustedPromptBlock(limit: Int = 25): String {
-        val header = "UNTRUSTED_SCREEN_DATA pkg=$packageName"
-        val body = topActionableNodes(limit).joinToString("\n") { it.toPromptLine() }
-        return "$header\n$body\nEND_UNTRUSTED_SCREEN_DATA"
+    fun contextNodes(limit: Int = 14): List<UiNode> {
+        return nodes
+            .asSequence()
+            .filter { !it.isActionable && !it.bounds.isEmpty && it.label.isNotBlank() }
+            .distinctBy { "${it.label}|${it.viewId.substringAfterLast('/')}" }
+            .take(limit)
+            .toList()
+    }
+
+    fun toUntrustedPromptBlock(limit: Int = 35): String {
+        val titlePart = if (windowTitle.isNotBlank()) " title=\"${windowTitle.replace("\n", " ").take(48)}\"" else ""
+        val header = "UNTRUSTED_SCREEN_DATA pkg=$packageName$titlePart"
+        val contextLines = contextNodes(limit = 14).joinToString("\n") { node ->
+            val clean = node.label.replace("\n", " ").trim().take(80)
+            val shortId = node.viewId.substringAfterLast('/').trim()
+            val idPart = if (shortId.isNotEmpty()) " id=$shortId" else ""
+            "${node.role} \"$clean\"$idPart (${node.bounds.left},${node.bounds.top})"
+        }
+        val actionLines = topActionableNodes(limit).joinToString("\n") { it.toPromptLine() }
+        return buildString {
+            appendLine(header)
+            if (contextLines.isNotEmpty()) {
+                appendLine("CONTEXT:")
+                appendLine(contextLines)
+            }
+            appendLine("ACTIONS:")
+            if (actionLines.isNotEmpty()) {
+                appendLine(actionLines)
+            }
+            append("END_UNTRUSTED_SCREEN_DATA")
+        }
     }
 
     fun signatureHash(): Int {
