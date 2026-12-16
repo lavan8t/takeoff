@@ -2,8 +2,10 @@ package dev.takeoff.a11y
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -23,6 +25,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import dev.takeoff.TakeoffApplication
+import dev.takeoff.shared.tree.UiNode
 import dev.takeoff.ui.components.FloatingAgentOverlay
 import dev.takeoff.ui.theme.AccentPreset
 import dev.takeoff.ui.theme.TakeoffTheme
@@ -72,13 +75,18 @@ class TakeoffOverlayController(
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var containerView: FrameLayout? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
     private var treeOwners: OverlayTreeOwners? = null
+    private var defaultTopOffsetPx: Int = 0
+    private var userDragged: Boolean = false
 
     fun show() {
         if (containerView != null) return
 
         val density = context.resources.displayMetrics.density
         val topOffsetPx = (28f * density).toInt()
+        defaultTopOffsetPx = topOffsetPx
+        userDragged = false
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
         val params = WindowManager.LayoutParams(
@@ -89,6 +97,7 @@ class TakeoffOverlayController(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
+            title = OVERLAY_WINDOW_TITLE
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
             y = topOffsetPx
@@ -167,6 +176,7 @@ class TakeoffOverlayController(
                 when (event.actionMasked) {
                     MotionEvent.ACTION_MOVE -> {
                         if (dragging) {
+                            userDragged = true
                             params.x = startX + (event.rawX - downRawX).toInt()
                             params.y = (startY + (event.rawY - downRawY).toInt()).coerceAtLeast(0)
                             runCatching { windowManager.updateViewLayout(this, params) }
@@ -184,6 +194,7 @@ class TakeoffOverlayController(
             }
         }
 
+        wrapper.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         wrapper.setViewTreeLifecycleOwner(owners)
         wrapper.setViewTreeViewModelStoreOwner(owners)
         wrapper.setViewTreeSavedStateRegistryOwner(owners)
@@ -193,17 +204,74 @@ class TakeoffOverlayController(
         runCatching {
             windowManager.addView(wrapper, params)
             containerView = wrapper
+            layoutParams = params
             treeOwners = owners
         }.onFailure {
             owners.onDetach()
         }
     }
 
+    fun setTouchPassthrough(passthrough: Boolean) {
+        val view = containerView ?: return
+        val params = layoutParams ?: return
+        if (passthrough) {
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            view.visibility = View.INVISIBLE
+        } else {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            view.visibility = View.VISIBLE
+        }
+        runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    fun avoidBoundsIfNeeded(nodes: List<UiNode>, foregroundPkg: String, selfPkg: String) {
+        if (userDragged) return
+        val view = containerView ?: return
+        val params = layoutParams ?: return
+        if (foregroundPkg.isEmpty() || foregroundPkg == selfPkg) return
+        if (view.width <= 0 || view.height <= 0) return
+
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val defaultTopRect = Rect(
+            loc[0],
+            defaultTopOffsetPx,
+            loc[0] + view.width,
+            defaultTopOffsetPx + view.height,
+        )
+
+        val overlappingTopControls = nodes.filter { node ->
+            node.isActionable &&
+                node.bounds.top < (context.resources.displayMetrics.heightPixels * 0.35f) &&
+                Rect.intersects(
+                    defaultTopRect,
+                    Rect(node.bounds.left, node.bounds.top, node.bounds.right, node.bounds.bottom),
+                )
+        }
+
+        val dm = context.resources.displayMetrics
+        val targetY = if (overlappingTopControls.isNotEmpty()) {
+            // Move pill safely near bottom-center above navigation bar so top search/toolbars stay clear.
+            (dm.heightPixels - view.height - (112f * dm.density).toInt()).coerceAtLeast(defaultTopOffsetPx)
+        } else {
+            defaultTopOffsetPx
+        }
+        if (params.y != targetY) {
+            params.y = targetY
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+    }
+
     fun hide() {
         val view = containerView ?: return
         containerView = null
+        layoutParams = null
         runCatching { windowManager.removeViewImmediate(view) }
         treeOwners?.onDetach()
         treeOwners = null
+    }
+
+    companion object {
+        const val OVERLAY_WINDOW_TITLE = "TakeoffOverlay"
     }
 }

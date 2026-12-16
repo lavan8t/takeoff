@@ -11,6 +11,8 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import dev.takeoff.data.ChatHistoryStore
+import dev.takeoff.data.ChatSessionRecord
 import dev.takeoff.shared.apps.InstalledApp
 import dev.takeoff.shared.protocol.AgentAction
 import dev.takeoff.shared.protocol.ScrollDirection
@@ -34,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
@@ -64,6 +67,19 @@ data class ActionExecutionResult(
 
 object AgentRuntimeRegistry {
     private val nextLogId = AtomicLong(1L)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+    @Volatile
+    private var historyStore: ChatHistoryStore? = null
+
+    @Volatile
+    private var currentSessionId: String = UUID.randomUUID().toString()
+
+    @Volatile
+    private var currentSessionCreatedAtMs: Long = System.currentTimeMillis()
+
+    private val _savedSessions = MutableStateFlow<List<ChatSessionRecord>>(emptyList())
+    val savedSessions: StateFlow<List<ChatSessionRecord>> = _savedSessions.asStateFlow()
 
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected.asStateFlow()
@@ -127,8 +143,90 @@ object AgentRuntimeRegistry {
         }
     }
 
-    fun clearLogs() {
+    @Synchronized
+    fun initHistory(store: ChatHistoryStore) {
+        historyStore = store
+        ioScope.launch {
+            _savedSessions.value = store.loadAll()
+        }
+    }
+
+    @Synchronized
+    fun startNewChatSession() {
+        persistCurrentSessionSnapshot(_actionLogs.value)
+        currentSessionId = UUID.randomUUID().toString()
+        currentSessionCreatedAtMs = System.currentTimeMillis()
         _actionLogs.value = emptyList()
+        _liveUserTranscript.value = ""
+        _liveModelTranscript.value = ""
+        _lastError.value = null
+        if (!_agentActive.value) {
+            _statusText.value = "Idle"
+        }
+    }
+
+    @Synchronized
+    fun loadSession(session: ChatSessionRecord) {
+        persistCurrentSessionSnapshot(_actionLogs.value)
+        currentSessionId = session.id
+        currentSessionCreatedAtMs = session.createdAtMs
+        val maxId = session.entries.maxOfOrNull { it.id } ?: 0L
+        if (nextLogId.get() <= maxId) {
+            nextLogId.set(maxId + 1L)
+        }
+        _actionLogs.value = session.entries
+        _liveUserTranscript.value = ""
+        _liveModelTranscript.value = ""
+        _lastError.value = null
+    }
+
+    fun deleteHistorySession(sessionId: String) {
+        val store = historyStore ?: return
+        ioScope.launch {
+            val updated = store.deleteSession(sessionId)
+            _savedSessions.value = updated
+        }
+        if (currentSessionId == sessionId) {
+            currentSessionId = UUID.randomUUID().toString()
+            currentSessionCreatedAtMs = System.currentTimeMillis()
+            _actionLogs.value = emptyList()
+        }
+    }
+
+    fun clearAllHistory() {
+        val store = historyStore ?: return
+        ioScope.launch {
+            _savedSessions.value = store.clearAll()
+        }
+    }
+
+    fun clearLogs() {
+        startNewChatSession()
+    }
+
+    private fun persistCurrentSessionSnapshot(entries: List<ActionLogEntry>) {
+        val store = historyStore ?: return
+        val hasMeaningfulContent = entries.any {
+            it.role == ChatRole.USER || it.role == ChatRole.MODEL || it.role == ChatRole.ACTION
+        }
+        if (!hasMeaningfulContent) return
+
+        val snapshotEntries = entries.map { it.copy(isStreaming = false) }
+        val sessionId = currentSessionId
+        val createdAt = currentSessionCreatedAtMs
+        val updatedAt = snapshotEntries.lastOrNull()?.timestampMs ?: System.currentTimeMillis()
+        val title = ChatHistoryStore.deriveTitle(snapshotEntries)
+
+        val record = ChatSessionRecord(
+            id = sessionId,
+            title = title,
+            createdAtMs = createdAt,
+            updatedAtMs = updatedAt,
+            entries = snapshotEntries,
+        )
+        ioScope.launch {
+            _savedSessions.value = store.upsertSession(record)
+        }
     }
 
     fun requestStop() {
@@ -156,7 +254,9 @@ object AgentRuntimeRegistry {
             role = role,
             isStreaming = false,
         )
-        _actionLogs.value = (current + entry).takeLast(100)
+        val updated = (current + entry).takeLast(100)
+        _actionLogs.value = updated
+        persistCurrentSessionSnapshot(updated)
     }
 
     @Synchronized
@@ -195,7 +295,8 @@ object AgentRuntimeRegistry {
             cleaned
         }
 
-        _actionLogs.value = list.takeLast(100)
+        val finalList = list.takeLast(100)
+        _actionLogs.value = finalList
         if (updatedText.isNotEmpty()) {
             when (role) {
                 ChatRole.USER -> _liveUserTranscript.value = updatedText
@@ -203,11 +304,16 @@ object AgentRuntimeRegistry {
                 else -> Unit
             }
         }
+        if (finished || role == ChatRole.USER) {
+            persistCurrentSessionSnapshot(finalList)
+        }
     }
 
     @Synchronized
     fun finalizeTranscript(role: ChatRole? = null) {
-        _actionLogs.value = finalizeList(_actionLogs.value, role)
+        val finalized = finalizeList(_actionLogs.value, role)
+        _actionLogs.value = finalized
+        persistCurrentSessionSnapshot(finalized)
     }
 
     private fun finalizeList(entries: List<ActionLogEntry>, role: ChatRole?): List<ActionLogEntry> {
@@ -330,10 +436,19 @@ class TakeoffAccessibilityService : AccessibilityService() {
         var topPkg = ""
         var title = ""
 
+        val hasExternalAppWindow = windows.any {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                it.root?.packageName?.toString() != packageName
+        }
+
         val allWindows = windows
-            .filter {
-                it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
-                    it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            .filter { win ->
+                val winTitle = win.title?.toString().orEmpty()
+                val winPkg = win.root?.packageName?.toString().orEmpty()
+                win.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                    win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                    winTitle != TakeoffOverlayController.OVERLAY_WINDOW_TITLE &&
+                    !(hasExternalAppWindow && winPkg == packageName)
             }
             .sortedByDescending { it.layer }
 
@@ -350,14 +465,19 @@ class TakeoffAccessibilityService : AccessibilityService() {
 
         if (collected.isEmpty()) {
             val activeRoot = rootInActiveWindow
-            if (activeRoot != null) {
-                topPkg = activeRoot.packageName?.toString().orEmpty()
+            val activePkg = activeRoot?.packageName?.toString().orEmpty()
+            if (activeRoot != null && !(hasExternalAppWindow && activePkg == packageName)) {
+                topPkg = activePkg
                 walkNode(activeRoot, collected, updatedRefMap, refCounter)
             }
         }
 
         nodeRefMap.clear()
         nodeRefMap.putAll(updatedRefMap)
+
+        if (AgentRuntimeRegistry.agentActive.value) {
+            overlayController?.avoidBoundsIfNeeded(collected, topPkg, packageName)
+        }
 
         return UiTreeSnapshot(
             packageName = topPkg,
@@ -476,7 +596,7 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 )
             }
             is AgentAction.SetText -> {
-                val entered = executeTextLadder(action.ref, action.text)
+                val entered = executeTextLadder(action.ref, action.text, snapshot)
                 Triple(
                     entered,
                     if (entered) "Entered text on ref ${action.ref}" else "Failed to enter text on ref ${action.ref}",
@@ -575,26 +695,7 @@ class TakeoffAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val gestureOk = withTimeoutOrNull(800L) {
-            suspendCancellableCoroutine<Boolean> { cont ->
-                val dispatched = dispatchGesture(
-                    gesture,
-                    object : GestureResultCallback() {
-                        override fun onCompleted(gestureDescription: GestureDescription?) {
-                            if (cont.isActive) cont.resume(true)
-                        }
-
-                        override fun onCancelled(gestureDescription: GestureDescription?) {
-                            if (cont.isActive) cont.resume(false)
-                        }
-                    },
-                    null,
-                )
-                if (!dispatched && cont.isActive) {
-                    cont.resume(false)
-                }
-            }
-        } ?: false
+        val gestureOk = runGestureWithOverlayPassthrough(800L, gesture)
 
         val finalOk = if (gestureOk) {
             true
@@ -609,15 +710,34 @@ class TakeoffAccessibilityService : AccessibilityService() {
         return finalOk
     }
 
-    private fun executeTextLadder(ref: Int, text: String): Boolean {
+    private suspend fun executeTextLadder(ref: Int, text: String, snapshot: UiTreeSnapshot): Boolean {
         val target = nodeRefMap[ref] ?: return false
-        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
-        if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+        if (trySetTextOnNode(target, text)) {
             AgentRuntimeRegistry.appendLog("SetText [$ref] via ACTION_SET_TEXT", "Executor", isLocal = true)
             return true
+        }
+
+        // If target is a clickable fake search bar (e.g. Contacts/WhatsApp Search), tap it to activate the real EditText.
+        if (!target.isEditable && (target.isClickable || snapshot.findByRef(ref)?.clickable == true)) {
+            val tapped = dispatchTap(ref, snapshot)
+            if (tapped) {
+                awaitScreenSettle(maxWaitMs = 280L, expectedPackage = null)
+                val refreshed = captureTreeSnapshot()
+                lastSnapshot = refreshed
+                AgentRuntimeRegistry.updateSnapshot(refreshed)
+                val editableRef = refreshed.nodes
+                    .firstOrNull { it.editable && it.focused }?.ref
+                    ?: refreshed.nodes.firstOrNull { it.editable }?.ref
+                val editableNode = editableRef?.let { nodeRefMap[it] }
+                if (editableNode != null && trySetTextOnNode(editableNode, text)) {
+                    AgentRuntimeRegistry.appendLog(
+                        "SetText [$editableRef] after activating [$ref]",
+                        "Executor",
+                        isLocal = true,
+                    )
+                    return true
+                }
+            }
         }
 
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -629,6 +749,15 @@ class TakeoffAccessibilityService : AccessibilityService() {
             isLocal = true,
         )
         return pasted
+    }
+
+    private fun trySetTextOnNode(node: AccessibilityNodeInfo, text: String): Boolean {
+        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     private suspend fun dispatchScroll(direction: ScrollDirection): Boolean {
@@ -660,26 +789,38 @@ class TakeoffAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 200L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return withTimeoutOrNull(900L) {
-            suspendCancellableCoroutine<Boolean> { cont ->
-                val dispatched = dispatchGesture(
-                    gesture,
-                    object : GestureResultCallback() {
-                        override fun onCompleted(gestureDescription: GestureDescription?) {
-                            if (cont.isActive) cont.resume(true)
-                        }
+        return runGestureWithOverlayPassthrough(900L, gesture)
+    }
 
-                        override fun onCancelled(gestureDescription: GestureDescription?) {
-                            if (cont.isActive) cont.resume(false)
-                        }
-                    },
-                    null,
-                )
-                if (!dispatched && cont.isActive) {
-                    cont.resume(false)
+    private suspend fun runGestureWithOverlayPassthrough(
+        timeoutMs: Long,
+        gesture: GestureDescription,
+    ): Boolean {
+        overlayController?.setTouchPassthrough(true)
+        return try {
+            withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine<Boolean> { cont ->
+                    val dispatched = dispatchGesture(
+                        gesture,
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(true)
+                            }
+
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        },
+                        null,
+                    )
+                    if (!dispatched && cont.isActive) {
+                        cont.resume(false)
+                    }
                 }
-            }
-        } ?: false
+            } ?: false
+        } finally {
+            overlayController?.setTouchPassthrough(false)
+        }
     }
 
     companion object {

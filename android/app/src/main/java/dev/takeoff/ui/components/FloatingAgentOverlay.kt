@@ -4,12 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -18,7 +13,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,10 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,16 +81,6 @@ fun FloatingAgentOverlay(
         isListening
     val isExpanded = hasExpandableContent && !manuallyCollapsed
 
-    val glowColor by animateColorAsState(
-        targetValue = when {
-            isActing -> statusColors.localStepContainer
-            isSpeaking -> MaterialTheme.colorScheme.secondary
-            else -> MaterialTheme.colorScheme.primary
-        },
-        animationSpec = TakeoffMotion.effects(),
-        label = "overlay_glow_color",
-    )
-
     val badgeContainer by animateColorAsState(
         targetValue = when {
             isActing -> statusColors.localStepContainer
@@ -126,17 +106,6 @@ fun FloatingAgentOverlay(
         label = "overlay_corner_radius",
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "overlay_glow_pulse")
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.16f,
-        targetValue = 0.34f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = TakeoffMotion.EmphasizedEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "overlay_glow_alpha",
-    )
-
     AnimatedVisibility(
         visible = entered,
         enter = scaleIn(
@@ -147,24 +116,7 @@ fun FloatingAgentOverlay(
         exit = fadeOut(animationSpec = TakeoffMotion.fastEffects()),
     ) {
         Box(
-            modifier = modifier
-                .padding(Dimens.space12)
-                .drawBehind {
-                    val radius = (size.maxDimension * 0.65f).coerceAtLeast(1f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                glowColor.copy(alpha = glowAlpha),
-                                glowColor.copy(alpha = glowAlpha * 0.32f),
-                                Color.Transparent,
-                            ),
-                            center = Offset(size.width / 2f, size.height / 2f),
-                            radius = radius,
-                        ),
-                        radius = radius,
-                        center = Offset(size.width / 2f, size.height / 2f),
-                    )
-                },
+            modifier = modifier.padding(Dimens.space6),
             contentAlignment = Alignment.TopCenter,
         ) {
             Surface(
@@ -177,9 +129,8 @@ fun FloatingAgentOverlay(
                 shape = RoundedCornerShape(cornerRadius),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.dp, glowColor.copy(alpha = 0.28f)),
                 tonalElevation = 6.dp,
-                shadowElevation = 10.dp,
+                shadowElevation = 8.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = Dimens.space12, vertical = Dimens.space10),

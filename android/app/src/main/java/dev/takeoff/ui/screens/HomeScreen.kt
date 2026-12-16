@@ -108,7 +108,8 @@ fun HomeScreen(
     actionLogs: List<ActionLogEntry>,
     onToggleAgent: () -> Unit,
     onSendCommand: (String) -> Unit,
-    onClearLogs: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -168,9 +169,10 @@ fun HomeScreen(
                     hasLogs = actionLogs.isNotEmpty(),
                     menuExpanded = menuExpanded,
                     onMenuExpandedChange = { menuExpanded = it },
+                    onOpenHistory = onOpenHistory,
+                    onNewChat = onNewChat,
                     onOpenSetup = onOpenSetup,
                     onOpenSettings = onOpenSettings,
-                    onClearLogs = onClearLogs,
                     topInset = statusBarTop,
                 )
 
@@ -295,9 +297,10 @@ private fun TopHeaderBar(
     hasLogs: Boolean,
     menuExpanded: Boolean,
     onMenuExpandedChange: (Boolean) -> Unit,
+    onOpenHistory: () -> Unit,
+    onNewChat: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenSettings: () -> Unit,
-    onClearLogs: () -> Unit,
     topInset: androidx.compose.ui.unit.Dp,
 ) {
     val statusColors = MaterialTheme.takeoffStatusColors
@@ -326,13 +329,25 @@ private fun TopHeaderBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                start = Dimens.space16,
+                start = Dimens.space8,
                 end = Dimens.space8,
                 top = topInset + Dimens.space8,
                 bottom = Dimens.space4,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val historyInteraction = rememberTactileInteractionSource(HapticTier.Subtle)
+        IconButton(
+            onClick = onOpenHistory,
+            shapes = IconButtonDefaults.shapes(),
+            interactionSource = historyInteraction,
+        ) {
+            Icon(
+                imageVector = Symbols.History,
+                contentDescription = "Chat history",
+            )
+        }
+        Spacer(modifier = Modifier.width(Dimens.space4))
         TakeoffAppBarTitle(
             title = "Takeoff",
             compact = true,
@@ -368,12 +383,47 @@ private fun TopHeaderBar(
             }
         }
         Spacer(modifier = Modifier.weight(1f))
+        if (hasLogs) {
+            val newChatInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+            IconButton(
+                onClick = onNewChat,
+                shapes = IconButtonDefaults.shapes(),
+                interactionSource = newChatInteraction,
+            ) {
+                Icon(
+                    imageVector = Symbols.EditNote,
+                    contentDescription = "New chat",
+                )
+            }
+        }
         Box {
             TakeoffOverflowButton(onClick = { onMenuExpandedChange(true) })
             TakeoffDropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { onMenuExpandedChange(false) },
             ) {
+                TakeoffMenuItem(
+                    text = "Chat history",
+                    onClick = {
+                        onMenuExpandedChange(false)
+                        onOpenHistory()
+                    },
+                    leadingIcon = {
+                        Icon(Symbols.History, contentDescription = null)
+                    },
+                )
+                if (hasLogs) {
+                    TakeoffMenuItem(
+                        text = "New chat",
+                        onClick = {
+                            onMenuExpandedChange(false)
+                            onNewChat()
+                        },
+                        leadingIcon = {
+                            Icon(Symbols.EditNote, contentDescription = null)
+                        },
+                    )
+                }
                 TakeoffMenuItem(
                     text = "Device setup",
                     onClick = {
@@ -394,18 +444,6 @@ private fun TopHeaderBar(
                         Icon(Symbols.Settings, contentDescription = null)
                     },
                 )
-                if (hasLogs) {
-                    TakeoffMenuItem(
-                        text = "Clear chat",
-                        onClick = {
-                            onMenuExpandedChange(false)
-                            onClearLogs()
-                        },
-                        leadingIcon = {
-                            Icon(Symbols.Refresh, contentDescription = null)
-                        },
-                    )
-                }
             }
         }
     }
@@ -421,18 +459,6 @@ private fun EmptyGreetingCenter(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val glowColor = if (lastError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-    val pulse = rememberInfiniteTransition(label = "home_emblem_glow")
-    val glowAlpha by pulse.animateFloat(
-        initialValue = 0.14f,
-        targetValue = 0.28f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = TakeoffMotion.EmphasizedEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "home_emblem_glow_alpha",
-    )
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -441,46 +467,26 @@ private fun EmptyGreetingCenter(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Dimens.space12),
     ) {
-        Box(
-            modifier = Modifier
-                .size(84.dp)
-                .drawBehind {
-                    val r = size.minDimension / 2f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                glowColor.copy(alpha = glowAlpha),
-                                Color.Transparent,
-                            ),
-                            center = Offset(size.width / 2f, size.height / 2f),
-                            radius = r,
-                        ),
-                        radius = r,
-                    )
-                },
-            contentAlignment = Alignment.Center,
+        Surface(
+            modifier = Modifier.size(52.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = if (lastError != null) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.primaryContainer
+            },
+            contentColor = if (lastError != null) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            },
         ) {
-            Surface(
-                modifier = Modifier.size(52.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = if (lastError != null) {
-                    MaterialTheme.colorScheme.errorContainer
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer
-                },
-                contentColor = if (lastError != null) {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (serviceConnected) Symbols.Bolt else Symbols.AccessibilityNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (serviceConnected) Symbols.Bolt else Symbols.AccessibilityNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(28.dp),
+                )
             }
         }
 

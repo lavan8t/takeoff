@@ -22,6 +22,7 @@ import androidx.navigation3.ui.NavDisplay
 import dev.takeoff.a11y.AgentRuntimeRegistry
 import dev.takeoff.a11y.InstalledAppsHelper
 import dev.takeoff.ui.animation.TakeoffPageTransitions
+import dev.takeoff.ui.screens.HistoryScreen
 import dev.takeoff.ui.screens.HomeScreen
 import dev.takeoff.ui.screens.SettingsScreen
 import dev.takeoff.ui.screens.SetupScreen
@@ -30,6 +31,7 @@ import dev.takeoff.ui.theme.TakeoffTheme
 
 sealed interface TakeoffRoute {
     data object Home : TakeoffRoute
+    data object History : TakeoffRoute
     data object Setup : TakeoffRoute
     data object Settings : TakeoffRoute
 }
@@ -70,6 +72,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         refreshPermissions()
 
+        if (savedInstanceState == null && !AgentRuntimeRegistry.agentActive.value) {
+            AgentRuntimeRegistry.startNewChatSession()
+        }
+
         val prefs = takeoffApp.preferences
         val controller = takeoffApp.agentController
 
@@ -85,6 +91,7 @@ class MainActivity : ComponentActivity() {
             val lastError by AgentRuntimeRegistry.lastError.collectAsState()
             val latestSnapshot by AgentRuntimeRegistry.latestSnapshot.collectAsState()
             val actionLogs by AgentRuntimeRegistry.actionLogs.collectAsState()
+            val savedSessions by AgentRuntimeRegistry.savedSessions.collectAsState()
 
             val backStack = remember { mutableStateListOf<TakeoffRoute>(TakeoffRoute.Home) }
 
@@ -131,9 +138,34 @@ class MainActivity : ComponentActivity() {
                                     actionLogs = actionLogs,
                                     onToggleAgent = { toggleAgentLoop(agentActive) },
                                     onSendCommand = { command -> controller.sendTextCommand(command) },
-                                    onClearLogs = { AgentRuntimeRegistry.clearLogs() },
+                                    onNewChat = {
+                                        if (agentActive) {
+                                            controller.stopSession(reason = "Started new chat")
+                                        }
+                                        AgentRuntimeRegistry.startNewChatSession()
+                                    },
+                                    onOpenHistory = { backStack.add(TakeoffRoute.History) },
                                     onOpenSetup = { backStack.add(TakeoffRoute.Setup) },
                                     onOpenSettings = { backStack.add(TakeoffRoute.Settings) },
+                                )
+                            }
+                            TakeoffRoute.History -> NavEntry(route) {
+                                HistoryScreen(
+                                    sessions = savedSessions,
+                                    onSelectSession = { session ->
+                                        if (agentActive) {
+                                            controller.stopSession(reason = "Switched chat session")
+                                        }
+                                        AgentRuntimeRegistry.loadSession(session)
+                                        if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                                    },
+                                    onDeleteSession = { sessionId ->
+                                        AgentRuntimeRegistry.deleteHistorySession(sessionId)
+                                    },
+                                    onClearAll = {
+                                        AgentRuntimeRegistry.clearAllHistory()
+                                    },
+                                    onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 )
                             }
                             TakeoffRoute.Setup -> NavEntry(route) {
