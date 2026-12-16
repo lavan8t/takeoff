@@ -6,11 +6,11 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
-        android:name=".TalonApplication"
+        android:name=".TakeoffApplication"
         android:allowBackup="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Talon">
+        android:theme="@style/Theme.Takeoff">
 
         <activity
             android:name=".MainActivity"
@@ -23,7 +23,7 @@
         </activity>
 
         <service
-            android:name=".a11y.TalonAccessibilityService"
+            android:name=".a11y.TakeoffAccessibilityService"
             android:exported="false"
             android:label="@string/accessibility_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -32,7 +32,7 @@
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
-                android:resource="@xml/talon_accessibility_service" />
+                android:resource="@xml/takeoff_accessibility_service" />
         </service>
     </application>
 </manifest>

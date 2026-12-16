@@ -5,13 +5,13 @@ plugins {
 }
 
 android {
-    namespace = 'dev.talon'
+    namespace = 'dev.takeoff'
     compileSdk = rootProject.ext.compileSdkVersion
     compileSdkMinor = 2
     buildToolsVersion = rootProject.ext.buildToolsVersion
 
     defaultConfig {
-        applicationId "dev.talon"
+        applicationId "dev.takeoff"
         minSdk = rootProject.ext.minSdkVersion
         targetSdk = rootProject.ext.targetSdkVersion
         versionCode 1

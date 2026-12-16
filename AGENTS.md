@@ -1,4 +1,4 @@
-# Talon Agent Rules
+# Takeoff Agent Rules
 
 1. **Strict Android Scope**: Work strictly under `android/app/` and `android/shared/`. Leave non-Android folders untouched unless explicitly asked.
 2. **Git Safety**: Working-tree edits belong to the user. Fix mistakes with targeted edits; never run destructive git commands (`git checkout <file>`, `git restore`, `git reset`, `git revert`, `git clean`) or delete working files.

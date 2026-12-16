@@ -8,7 +8,7 @@ kotlin {
     jvmToolchain(17)
 
     android {
-        namespace = "dev.talon.shared"
+        namespace = "dev.takeoff.shared"
         compileSdk = 37
         minSdk = 30
         compilerOptions {

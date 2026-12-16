@@ -1,4 +1,4 @@
-# talon
+# takeoff
 
 Accessibility-first Android computer-use agent. Built with Kotlin and Jetpack Compose.
 
@@ -29,7 +29,7 @@ android/
 ├── app/
 │   ├── src/
 │   │   ├── main/
-│   │   │   ├── java/dev/talon/
+│   │   │   ├── java/dev/takeoff/
 │   │   │   │   ├── a11y/        # AccessibilityService, tree snapshot, gesture executor
 │   │   │   │   ├── audio/       # 16 kHz AudioRecord capture pipeline
 │   │   │   │   ├── brain/       # Gemini Live WebSocket, Decisions client, token bucket
@@ -57,8 +57,8 @@ android/
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/lavan8t/talon.git
-   cd talon/android
+   git clone https://github.com/lavan8t/takeoff.git
+   cd takeoff/android
    ```
 
 2. Assemble the debug APK:

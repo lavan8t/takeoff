@@ -5,7 +5,7 @@ cd "$(git rev-parse --show-toplevel)"
 # Mechanical UI house rules check (mirrored from retop-app):
 # 1. No hardcoded Color(0x...) in UI (tokens in ui/theme must be used)
 # 2. No separator/arrow characters (•, ·, —, –, or →) in UI code or strings.xml
-# 3. No raw androidx.compose.material3.DropdownMenu outside TalonAppBar.kt, and no androidx.compose.material.icons
+# 3. No raw androidx.compose.material3.DropdownMenu outside TakeoffAppBar.kt, and no androidx.compose.material.icons
 # 4. isSystemInDarkTheme() allowed only in Theme.kt and SettingsScreen.kt
 # 5. Shared-transition endpoints using .shadow(...) must not also pass OverlayClip(...)
 # 6. glassEnabled toggles must provide an opaque MaterialTheme.colorScheme fallback when disabled
@@ -48,14 +48,14 @@ if git rev-parse --verify HEAD >/dev/null 2>&1; then
 fi
 
 if [ ${#explicit_files[@]} -gt 0 ]; then
-    changed_files=$(printf "%s\n" "${explicit_files[@]}" | grep "^android/app/src/main/java/dev/talon/.*\.kt$" || true)
+    changed_files=$(printf "%s\n" "${explicit_files[@]}" | grep "^android/app/src/main/java/dev/takeoff/.*\.kt$" || true)
     changed_strings=$(printf "%s\n" "${explicit_files[@]}" | grep "^android/app/src/main/res/values/strings\.xml$" || true)
 else
     if [ "$has_head" -eq 1 ] && [ "$mode" = "--cached" ]; then
-        changed_files=$(git diff --cached --name-only --diff-filter=ACM | grep "^android/app/src/main/java/dev/talon/.*\.kt$" || true)
+        changed_files=$(git diff --cached --name-only --diff-filter=ACM | grep "^android/app/src/main/java/dev/takeoff/.*\.kt$" || true)
         changed_strings=$(git diff --cached --name-only --diff-filter=ACM | grep "^android/app/src/main/res/values/strings\.xml$" || true)
     else
-        changed_files=$(find android/app/src/main/java/dev/talon -name "*.kt" 2>/dev/null || true)
+        changed_files=$(find android/app/src/main/java/dev/takeoff -name "*.kt" 2>/dev/null || true)
         changed_strings="android/app/src/main/res/values/strings.xml"
         [ -f "$changed_strings" ] || changed_strings=""
     fi
@@ -81,8 +81,8 @@ for f in $changed_files; do
     added_code=$(echo "$added" | grep -vE '^\+\s*(//|\*)' || true)
 
     case "$f" in
-        android/app/src/main/java/dev/talon/ui/theme/*) ;;
-        android/app/src/main/java/dev/talon/ui/*)
+        android/app/src/main/java/dev/takeoff/ui/theme/*) ;;
+        android/app/src/main/java/dev/takeoff/ui/*)
             if echo "$added_code" | grep -q "Color(0x"; then
                 echo "ERROR in $f: Hardcoded Color(0x...) in UI. Reference design tokens from ui/theme instead."
                 fail=1
@@ -94,10 +94,10 @@ for f in $changed_files; do
             fi
 
             case "$f" in
-                */ui/components/TalonAppBar.kt) ;;
+                */ui/components/TakeoffAppBar.kt) ;;
                 *)
                     if echo "$added_code" | grep -q "androidx.compose.material3.DropdownMenu"; then
-                        echo "ERROR in $f: Prohibited raw DropdownMenu. Use TalonDropdownMenu / TalonMenuItem from TalonAppBar.kt."
+                        echo "ERROR in $f: Prohibited raw DropdownMenu. Use TakeoffDropdownMenu / TakeoffMenuItem from TakeoffAppBar.kt."
                         fail=1
                     fi
                     ;;
@@ -115,7 +115,7 @@ for f in $changed_files; do
     esac
 
     if echo "$added_code" | grep -q "androidx\.compose\.material\.icons"; then
-        echo "ERROR in $f: Prohibited Material Icons import. Use dev.talon.ui.icons.Symbols."
+        echo "ERROR in $f: Prohibited Material Icons import. Use dev.takeoff.ui.icons.Symbols."
         fail=1
     fi
 

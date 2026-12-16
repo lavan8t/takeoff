@@ -1,4 +1,4 @@
-# Talon Coding Standards
+# Takeoff Coding Standards
 
 Every change must satisfy these 8 rules:
 
@@ -7,12 +7,12 @@ Every change must satisfy these 8 rules:
 3. **Theme-dependent colours use `LocalAppIsDark.current`**: Never call OS `isSystemInDarkTheme()` directly outside `Theme.kt` and `SettingsScreen.kt`.
 4. **Badge and surface contrast**: Text and icons over dynamic or status-tinted fills must maintain readable contrast (`on*Container` token pairs or luminance check) in both light and dark modes.
 5. **House UI invariants**:
-   - Use Material 3 Expressive components (`TalonMotionScheme`, `ButtonDefaults.shapes`, finite specs from `TalonMotion`).
-   - Start-aligned `TalonAppBar.kt` bars and menus (`TalonDropdownMenu`, `TalonMenuItem`).
-   - `Symbols` weight 700 filled icons (`dev.talon.ui.icons`).
+   - Use Material 3 Expressive components (`TakeoffMotionScheme`, `ButtonDefaults.shapes`, finite specs from `TakeoffMotion`).
+   - Start-aligned `TakeoffAppBar.kt` bars and menus (`TakeoffDropdownMenu`, `TakeoffMenuItem`).
+   - `Symbols` weight 700 filled icons (`dev.takeoff.ui.icons`).
    - Never use separator/arrow characters (`•`, `·`, `—`, `–`, `→`) in UI code or `strings.xml`.
-   - Never use `androidx.compose.material.icons`; always use `dev.talon.ui.icons.Symbols`.
+   - Never use `androidx.compose.material.icons`; always use `dev.takeoff.ui.icons.Symbols`.
    - Never hardcode `Color(0x...)` in UI code outside `ui/theme/`.
 6. **Frameless, immersive screens**: Root is `Surface(modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background)`. No `Scaffold`, no `TopAppBar`, no solid status-bar scrim. Compute `statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()` and apply to scrolling content (`statusBarTop + 8.dp`).
-7. **Format dates/times through shared helpers**: Use `TalonDateFormatter` (honouring system 12/24-hour preference and `Asia/Kolkata` / IST defaults in tests).
+7. **Format dates/times through shared helpers**: Use `TakeoffDateFormatter` (honouring system 12/24-hour preference and `Asia/Kolkata` / IST defaults in tests).
 8. **Pure domain & protocol in `:shared`**: Keep accessibility tree diffing, action protocol, trust boundary, node grounding, and agent state machine in `android/shared` as pure Kotlin Multiplatform code with unit tests.
