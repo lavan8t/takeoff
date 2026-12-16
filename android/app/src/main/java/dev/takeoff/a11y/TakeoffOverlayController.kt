@@ -2,80 +2,84 @@ package dev.takeoff.a11y
 
 import android.content.Context
 import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.widget.FrameLayout
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import dev.takeoff.TakeoffApplication
+import dev.takeoff.ui.components.FloatingAgentOverlay
+import dev.takeoff.ui.theme.AccentPreset
+import dev.takeoff.ui.theme.TakeoffTheme
+import dev.takeoff.ui.theme.ThemeMode
 import kotlin.math.abs
 
+private class OverlayTreeOwners : LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    private val store = ViewModelStore()
+    private val savedStateController = SavedStateRegistryController.create(this)
+
+    override val lifecycle: Lifecycle
+        get() = lifecycleRegistry
+
+    override val viewModelStore: ViewModelStore
+        get() = store
+
+    override val savedStateRegistry: SavedStateRegistry
+        get() = savedStateController.savedStateRegistry
+
+    fun onAttach() {
+        savedStateController.performRestore(null)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+    }
+
+    fun onDetach() {
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        }
+        if (lifecycleRegistry.currentState != Lifecycle.State.DESTROYED) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        }
+        store.clear()
+    }
+}
+
 /**
- * Lightweight TYPE_ACCESSIBILITY_OVERLAY floating pill showing live status and an instant Stop control.
- * Requires no SYSTEM_ALERT_WINDOW permission because it runs inside TakeoffAccessibilityService.
+ * Centered, responsive Material 3 Expressive TYPE_ACCESSIBILITY_OVERLAY floating window.
+ * Renders via ComposeView using TakeoffTheme (Monet + Google Sans Flex) and live user transcripts.
  */
 class TakeoffOverlayController(
     private val context: Context,
     private val onStopClicked: () -> Unit,
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var rootView: LinearLayout? = null
-    private var statusView: TextView? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
+    private var containerView: FrameLayout? = null
+    private var treeOwners: OverlayTreeOwners? = null
 
-    fun show(statusText: String) {
-        if (rootView != null) {
-            updateStatus(statusText)
-            return
-        }
+    fun show() {
+        if (containerView != null) return
 
         val density = context.resources.displayMetrics.density
-        fun dp(value: Int): Int = (value * density).toInt()
-
-        val pillBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24).toFloat()
-            setColor(0xEE1A1C20.toInt())
-            setStroke(dp(1), 0x44FFFFFF)
-        }
-
-        val stopBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(16).toFloat()
-            setColor(0xFFBA1A1A.toInt())
-        }
-
-        val statusLabel = TextView(context).apply {
-            text = statusText
-            setTextColor(0xFFF2F2F7.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            maxLines = 1
-            setPadding(dp(4), 0, dp(10), 0)
-        }
-
-        val stopButton = TextView(context).apply {
-            text = "STOP"
-            setTextColor(0xFFFFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            background = stopBg
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener { onStopClicked() }
-        }
-
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = pillBg
-            elevation = dp(6).toFloat()
-            setPadding(dp(12), dp(6), dp(8), dp(6))
-            addView(statusLabel)
-            addView(stopButton)
-        }
+        val topOffsetPx = (40f * density).toInt()
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -85,63 +89,121 @@ class TakeoffOverlayController(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = dp(16)
-            y = dp(48)
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = topOffsetPx
         }
 
-        attachDragListener(container, params)
+        val owners = OverlayTreeOwners()
+        val prefs = (context.applicationContext as? TakeoffApplication)?.preferences
 
+        val composeView = ComposeView(context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                val themeMode = if (prefs != null) {
+                    prefs.themeMode.collectAsState().value
+                } else {
+                    ThemeMode.SYSTEM
+                }
+                val accentPreset = if (prefs != null) {
+                    prefs.accentPreset.collectAsState().value
+                } else {
+                    AccentPreset.DYNAMIC
+                }
+                val usePureBlack = if (prefs != null) {
+                    prefs.usePureBlack.collectAsState().value
+                } else {
+                    false
+                }
+
+                val statusText by AgentRuntimeRegistry.statusText.collectAsState()
+                val userTranscript by AgentRuntimeRegistry.liveUserTranscript.collectAsState()
+                val modelTranscript by AgentRuntimeRegistry.liveModelTranscript.collectAsState()
+
+                TakeoffTheme(
+                    themeMode = themeMode,
+                    accentPreset = accentPreset,
+                    usePureBlack = usePureBlack,
+                ) {
+                    FloatingAgentOverlay(
+                        statusText = statusText,
+                        userTranscript = userTranscript,
+                        modelTranscript = modelTranscript,
+                        onStopClick = onStopClicked,
+                    )
+                }
+            }
+        }
+
+        val wrapper = object : FrameLayout(context) {
+            private var startX = 0
+            private var startY = 0
+            private var downRawX = 0f
+            private var downRawY = 0f
+            private var dragging = false
+
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startX = params.x
+                        startY = params.y
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
+                        dragging = false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = abs(ev.rawX - downRawX)
+                        val dy = abs(ev.rawY - downRawY)
+                        if (dx > touchSlop || dy > touchSlop) {
+                            dragging = true
+                            return true
+                        }
+                    }
+                }
+                return false
+            }
+
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> {
+                        if (dragging) {
+                            params.x = startX + (event.rawX - downRawX).toInt()
+                            params.y = (startY + (event.rawY - downRawY).toInt()).coerceAtLeast(0)
+                            runCatching { windowManager.updateViewLayout(this, params) }
+                            return true
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (dragging) {
+                            dragging = false
+                            return true
+                        }
+                    }
+                }
+                return super.onTouchEvent(event)
+            }
+        }
+
+        wrapper.setViewTreeLifecycleOwner(owners)
+        wrapper.setViewTreeViewModelStoreOwner(owners)
+        wrapper.setViewTreeSavedStateRegistryOwner(owners)
+        wrapper.addView(composeView)
+
+        owners.onAttach()
         runCatching {
-            windowManager.addView(container, params)
-            rootView = container
-            statusView = statusLabel
-            layoutParams = params
+            windowManager.addView(wrapper, params)
+            containerView = wrapper
+            treeOwners = owners
+        }.onFailure {
+            owners.onDetach()
         }
-    }
-
-    fun updateStatus(statusText: String) {
-        statusView?.text = statusText
     }
 
     fun hide() {
-        val view = rootView ?: return
-        runCatching { windowManager.removeView(view) }
-        rootView = null
-        statusView = null
-        layoutParams = null
-    }
-
-    private fun attachDragListener(view: View, params: WindowManager.LayoutParams) {
-        var startX = 0
-        var startY = 0
-        var touchX = 0f
-        var touchY = 0f
-        var dragging = false
-
-        view.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    startX = params.x
-                    startY = params.y
-                    touchX = event.rawX
-                    touchY = event.rawY
-                    dragging = false
-                    false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (touchX - event.rawX).toInt()
-                    val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > 8 || abs(dy) > 8) {
-                        dragging = true
-                        params.x = startX + dx
-                        params.y = startY + dy
-                        runCatching { windowManager.updateViewLayout(view, params) }
-                    }
-                    dragging
-                }
-                else -> dragging
-            }
-        }
+        val view = containerView ?: return
+        containerView = null
+        runCatching { windowManager.removeViewImmediate(view) }
+        treeOwners?.onDetach()
+        treeOwners = null
     }
 }

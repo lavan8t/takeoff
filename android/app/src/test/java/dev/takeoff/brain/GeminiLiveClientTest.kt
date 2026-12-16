@@ -1,13 +1,16 @@
 package dev.takeoff.brain
 
+import dev.takeoff.a11y.AgentRuntimeRegistry
+import dev.takeoff.a11y.ChatRole
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GeminiLiveClientTest {
     @Test
-    fun setupFrameDeclaresAllToolsAndAudioModality() {
+    fun setupFrameDeclaresAllToolsEnglishHintsAndAudioModality() {
         val client = GeminiLiveClient(apiKeyProvider = { "test-key" })
         val root = JSONObject(client.buildSetupFrame())
         val setup = root.getJSONObject("setup")
@@ -16,8 +19,10 @@ class GeminiLiveClientTest {
         val modalities = setup.getJSONObject("generationConfig").getJSONArray("responseModalities")
         assertEquals("AUDIO", modalities.getString(0))
         assertTrue(setup.has("systemInstruction"))
-        assertTrue(setup.has("inputAudioTranscription"))
         assertTrue(setup.has("outputAudioTranscription"))
+
+        val langCodes = setup.getJSONObject("inputAudioTranscription").getJSONArray("languageCodes")
+        assertEquals("en-US", langCodes.getString(0))
 
         val declarations = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }.toSet()
@@ -25,7 +30,7 @@ class GeminiLiveClientTest {
     }
 
     @Test
-    fun handleServerMessageDispatchesSetupToolCallAudioAndInterrupt() {
+    fun handleServerMessageDispatchesSetupToolCallTranscriptsAndInterrupt() {
         val client = GeminiLiveClient(apiKeyProvider = { "test-key" })
         var setupCalled = false
         var toolArgs = ""
@@ -33,6 +38,8 @@ class GeminiLiveClientTest {
         var toolName = ""
         var audioChunk = ""
         var interrupted = false
+        var userTranscript = ""
+        var turnCompleted = false
 
         val callbacks = object : GeminiLiveCallbacks {
             override fun onSetupComplete() {
@@ -52,6 +59,14 @@ class GeminiLiveClientTest {
             override fun onInterrupted() {
                 interrupted = true
             }
+
+            override fun onUserTranscript(text: String, finished: Boolean) {
+                userTranscript += text
+            }
+
+            override fun onTurnComplete() {
+                turnCompleted = true
+            }
         }
 
         client.handleServerMessage("""{"setupComplete":{}}""", callbacks)
@@ -67,10 +82,36 @@ class GeminiLiveClientTest {
         assertEquals(7, JSONObject(toolArgs).getInt("ref"))
 
         client.handleServerMessage(
-            """{"serverContent":{"interrupted":true,"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}""",
+            """{"serverContent":{"interrupted":true,"turnComplete":true,"inputTranscription":{"text":"Open Settings","finished":true},"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}""",
             callbacks,
         )
         assertTrue(interrupted)
+        assertTrue(turnCompleted)
+        assertEquals("Open Settings", userTranscript)
         assertEquals("AAAA", audioChunk)
+    }
+
+    @Test
+    fun streamingTranscriptChunksMergeIntoSingleChatMessagePerTurn() {
+        AgentRuntimeRegistry.clearLogs()
+        AgentRuntimeRegistry.upsertStreamingTranscript(ChatRole.USER, "Open", "Voice")
+        AgentRuntimeRegistry.upsertStreamingTranscript(ChatRole.USER, " Settings", "Voice")
+        AgentRuntimeRegistry.upsertStreamingTranscript(ChatRole.USER, " please", "Voice", finished = true)
+
+        val logsAfterUser = AgentRuntimeRegistry.actionLogs.value
+        assertEquals(1, logsAfterUser.size)
+        assertEquals(ChatRole.USER, logsAfterUser.first().role)
+        assertEquals("Open Settings please", logsAfterUser.first().summary)
+        assertFalse(logsAfterUser.first().isStreaming)
+        assertEquals("Open Settings please", AgentRuntimeRegistry.liveUserTranscript.value)
+
+        AgentRuntimeRegistry.upsertStreamingTranscript(ChatRole.MODEL, "Opening", "LiveAPI")
+        AgentRuntimeRegistry.upsertStreamingTranscript(ChatRole.MODEL, " Settings", "LiveAPI", finished = true)
+
+        val logsAfterModel = AgentRuntimeRegistry.actionLogs.value
+        assertEquals(2, logsAfterModel.size)
+        assertEquals(ChatRole.MODEL, logsAfterModel.last().role)
+        assertEquals("Opening Settings", logsAfterModel.last().summary)
+        AgentRuntimeRegistry.clearLogs()
     }
 }

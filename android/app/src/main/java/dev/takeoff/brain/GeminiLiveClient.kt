@@ -25,8 +25,9 @@ interface GeminiLiveCallbacks {
     fun onToolCall(id: String, name: String, argsJson: String)
     fun onAudioOutput(base64Pcm24k: String) {}
     fun onInterrupted() {}
-    fun onUserTranscript(text: String) {}
-    fun onModelTranscript(text: String) {}
+    fun onUserTranscript(text: String, finished: Boolean) {}
+    fun onModelTranscript(text: String, finished: Boolean) {}
+    fun onTurnComplete() {}
     fun onError(message: String) {}
     fun onClosed(code: Int, reason: String) {}
 }
@@ -48,7 +49,15 @@ class GeminiLiveClient(
     @Volatile
     private var setupReady = false
 
+    @Volatile
+    private var languageHintsFallbackUsed = false
+
     fun connect(callbacks: GeminiLiveCallbacks) {
+        languageHintsFallbackUsed = false
+        openSocket(callbacks, includeLanguageHints = true)
+    }
+
+    private fun openSocket(callbacks: GeminiLiveCallbacks, includeLanguageHints: Boolean) {
         val key = apiKeyProvider().trim()
         if (key.isEmpty()) {
             _state.value = LiveSessionState.ERROR
@@ -56,7 +65,7 @@ class GeminiLiveClient(
             return
         }
 
-        disconnect()
+        disconnectSocketOnly()
         setupReady = false
         _state.value = LiveSessionState.CONNECTING
 
@@ -68,7 +77,7 @@ class GeminiLiveClient(
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket !== webSocket) return
-                    webSocket.send(buildSetupFrame())
+                    webSocket.send(buildSetupFrame(includeLanguageHints))
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -83,18 +92,30 @@ class GeminiLiveClient(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     if (socket !== webSocket) return
+                    val wasReady = setupReady
                     setupReady = false
                     socket = null
-                    _state.value = LiveSessionState.ERROR
                     val httpInfo = response?.let { "HTTP ${it.code} ${it.message}".trim() }
                     val detail = httpInfo ?: (t.message ?: "Connection failed")
+                    if (!wasReady && !languageHintsFallbackUsed && detail.contains("language", ignoreCase = true)) {
+                        languageHintsFallbackUsed = true
+                        openSocket(callbacks, includeLanguageHints = false)
+                        return
+                    }
+                    _state.value = LiveSessionState.ERROR
                     callbacks.onError(detail)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (socket !== webSocket) return
+                    val wasReady = setupReady
                     setupReady = false
                     socket = null
+                    if (!wasReady && !languageHintsFallbackUsed && (code == 1007 || reason.contains("language", ignoreCase = true))) {
+                        languageHintsFallbackUsed = true
+                        openSocket(callbacks, includeLanguageHints = false)
+                        return
+                    }
                     if (code != 1000 && reason.isNotBlank()) {
                         _state.value = LiveSessionState.ERROR
                         callbacks.onError("Closed ($code): $reason")
@@ -167,11 +188,15 @@ class GeminiLiveClient(
     }
 
     fun disconnect() {
+        disconnectSocketOnly()
+        _state.value = LiveSessionState.IDLE
+    }
+
+    private fun disconnectSocketOnly() {
         setupReady = false
         val existing = socket
         socket = null
         existing?.close(1000, "User stopped")
-        _state.value = LiveSessionState.IDLE
     }
 
     internal fun handleServerMessage(raw: String, callbacks: GeminiLiveCallbacks) {
@@ -211,13 +236,29 @@ class GeminiLiveClient(
                     }
                 }
             }
-            val inTranscript = serverContent.optJSONObject("inputTranscription")?.optString("text").orEmpty()
-            if (inTranscript.isNotBlank()) {
-                callbacks.onUserTranscript(inTranscript.trim())
+
+            val inObj = serverContent.optJSONObject("inputTranscription")
+            if (inObj != null) {
+                val text = inObj.optString("text")
+                val finished = inObj.optBoolean("finished", false)
+                if (text.isNotEmpty() || finished) {
+                    callbacks.onUserTranscript(text, finished)
+                }
             }
-            val outTranscript = serverContent.optJSONObject("outputTranscription")?.optString("text").orEmpty()
-            if (outTranscript.isNotBlank()) {
-                callbacks.onModelTranscript(outTranscript.trim())
+
+            val outObj = serverContent.optJSONObject("outputTranscription")
+            if (outObj != null) {
+                val text = outObj.optString("text")
+                val finished = outObj.optBoolean("finished", false)
+                if (text.isNotEmpty() || finished) {
+                    callbacks.onModelTranscript(text, finished)
+                }
+            }
+
+            if (serverContent.optBoolean("turnComplete", false) ||
+                serverContent.optBoolean("generationComplete", false)
+            ) {
+                callbacks.onTurnComplete()
             }
         }
 
@@ -235,7 +276,7 @@ class GeminiLiveClient(
         }
     }
 
-    internal fun buildSetupFrame(): String {
+    internal fun buildSetupFrame(includeLanguageHints: Boolean = true): String {
         val declarations = JSONArray()
             .put(
                 functionDecl(
@@ -325,6 +366,7 @@ class GeminiLiveClient(
 
         val instruction = """
             You are Takeoff, a fast voice-controlled Android accessibility agent.
+            CRITICAL LANGUAGE RULE: English only. Assume all user speech is English (including Indian English, US English, or UK English accents). NEVER switch languages, NEVER transcribe into another language, and ALWAYS respond strictly in English.
             Always call read_ui_tree before tapping or typing if you do not already have the latest screen refs.
             Use open_app or home when you need to leave Takeoff and open another app.
             After each action tool returns, inspect the updated screen refs in the tool output before deciding the next step.
@@ -332,6 +374,12 @@ class GeminiLiveClient(
             Never tap irreversible actions (Send, Pay, Purchase, Delete, Allow, Uninstall) unless the user explicitly confirms aloud, then pass confirmed=true.
             Keep spoken replies brief and direct.
         """.trimIndent()
+
+        val inputTranscriptionConfig = JSONObject().apply {
+            if (includeLanguageHints) {
+                put("languageCodes", JSONArray().put("en-US").put("en-IN").put("en-GB"))
+            }
+        }
 
         return JSONObject().apply {
             put(
@@ -342,7 +390,7 @@ class GeminiLiveClient(
                         "generationConfig",
                         JSONObject().put("responseModalities", JSONArray().put("AUDIO")),
                     )
-                    .put("inputAudioTranscription", JSONObject())
+                    .put("inputAudioTranscription", inputTranscriptionConfig)
                     .put("outputAudioTranscription", JSONObject())
                     .put(
                         "systemInstruction",

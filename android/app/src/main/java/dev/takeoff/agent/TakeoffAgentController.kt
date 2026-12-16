@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import dev.takeoff.a11y.AgentRuntimeRegistry
+import dev.takeoff.a11y.ChatRole
 import dev.takeoff.audio.VoicePipeline
 import dev.takeoff.brain.GeminiLiveCallbacks
 import dev.takeoff.brain.GeminiLiveClient
@@ -70,7 +71,7 @@ class TakeoffAgentController(
         if (liveClient.state.value == LiveSessionState.ACTIVE) {
             AgentRuntimeRegistry.setError(null)
             AgentRuntimeRegistry.setStatusText("Thinking")
-            AgentRuntimeRegistry.appendLog("You: $cleaned", "Text", isLocal = true)
+            AgentRuntimeRegistry.appendLog(cleaned, "Text", isLocal = false, role = ChatRole.USER)
             liveClient.sendTextPrompt(cleaned)
             return
         }
@@ -135,13 +136,14 @@ class TakeoffAgentController(
                             voicePipeline.startPlaybackIfNeeded()
                         }
                         if (!initialTextPrompt.isNullOrBlank()) {
-                            AgentRuntimeRegistry.appendLog("You: $initialTextPrompt", "Text", isLocal = true)
+                            AgentRuntimeRegistry.appendLog(initialTextPrompt, "Text", isLocal = false, role = ChatRole.USER)
                             liveClient.sendTextPrompt(initialTextPrompt)
                         }
                     }
                 }
 
                 override fun onToolCall(id: String, name: String, argsJson: String) {
+                    AgentRuntimeRegistry.finalizeTranscript()
                     scope.launch {
                         handleToolCall(id, name, argsJson)
                     }
@@ -154,15 +156,33 @@ class TakeoffAgentController(
 
                 override fun onInterrupted() {
                     voicePipeline.clearPlaybackBuffer()
+                    AgentRuntimeRegistry.finalizeTranscript()
                     AgentRuntimeRegistry.setStatusText(if (withVoice) "Listening" else "Thinking")
                 }
 
-                override fun onUserTranscript(text: String) {
-                    AgentRuntimeRegistry.appendLog("You: $text", "Voice", isLocal = false)
+                override fun onUserTranscript(text: String, finished: Boolean) {
+                    AgentRuntimeRegistry.upsertStreamingTranscript(
+                        role = ChatRole.USER,
+                        chunk = text,
+                        source = "Voice",
+                        finished = finished,
+                    )
                 }
 
-                override fun onModelTranscript(text: String) {
-                    AgentRuntimeRegistry.appendLog("Takeoff: $text", "LiveAPI", isLocal = false)
+                override fun onModelTranscript(text: String, finished: Boolean) {
+                    AgentRuntimeRegistry.upsertStreamingTranscript(
+                        role = ChatRole.MODEL,
+                        chunk = text,
+                        source = "LiveAPI",
+                        finished = finished,
+                    )
+                }
+
+                override fun onTurnComplete() {
+                    AgentRuntimeRegistry.finalizeTranscript()
+                    if (AgentRuntimeRegistry.agentActive.value) {
+                        AgentRuntimeRegistry.setStatusText(if (withVoice) "Listening" else "Ready")
+                    }
                 }
 
                 override fun onError(message: String) {

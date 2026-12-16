@@ -29,7 +29,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -37,12 +36,21 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
+enum class ChatRole {
+    USER,
+    MODEL,
+    ACTION,
+    SYSTEM,
+}
+
 data class ActionLogEntry(
     val id: Long,
     val timestampMs: Long,
     val summary: String,
     val source: String,
     val isLocal: Boolean,
+    val role: ChatRole = if (isLocal) ChatRole.ACTION else ChatRole.MODEL,
+    val isStreaming: Boolean = false,
 )
 
 data class ActionExecutionResult(
@@ -72,6 +80,12 @@ object AgentRuntimeRegistry {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _liveUserTranscript = MutableStateFlow("")
+    val liveUserTranscript: StateFlow<String> = _liveUserTranscript.asStateFlow()
+
+    private val _liveModelTranscript = MutableStateFlow("")
+    val liveModelTranscript: StateFlow<String> = _liveModelTranscript.asStateFlow()
+
     @Volatile
     var activeService: TakeoffAccessibilityService? = null
 
@@ -89,8 +103,13 @@ object AgentRuntimeRegistry {
 
     fun setAgentActive(active: Boolean) {
         _agentActive.value = active
-        if (!active && _lastError.value == null) {
-            _statusText.value = "Idle"
+        if (!active) {
+            finalizeTranscript()
+            _liveUserTranscript.value = ""
+            _liveModelTranscript.value = ""
+            if (_lastError.value == null) {
+                _statusText.value = "Idle"
+            }
         }
     }
 
@@ -113,15 +132,98 @@ object AgentRuntimeRegistry {
         stopHandler?.invoke()
     }
 
-    fun appendLog(summary: String, source: String, isLocal: Boolean) {
+    @Synchronized
+    fun appendLog(
+        summary: String,
+        source: String,
+        isLocal: Boolean,
+        role: ChatRole = when {
+            source == "System" || source == "Config" || source == "Permission" -> ChatRole.SYSTEM
+            isLocal -> ChatRole.ACTION
+            else -> ChatRole.MODEL
+        },
+    ) {
+        val current = finalizeList(_actionLogs.value, null)
         val entry = ActionLogEntry(
             id = nextLogId.getAndIncrement(),
             timestampMs = System.currentTimeMillis(),
             summary = summary,
             source = source,
             isLocal = isLocal,
+            role = role,
+            isStreaming = false,
         )
-        _actionLogs.value = (listOf(entry) + _actionLogs.value).take(80)
+        _actionLogs.value = (current + entry).takeLast(100)
+    }
+
+    @Synchronized
+    fun upsertStreamingTranscript(
+        role: ChatRole,
+        chunk: String,
+        source: String,
+        finished: Boolean = false,
+    ) {
+        if (chunk.isEmpty() && !finished) return
+        val otherRole = if (role == ChatRole.USER) ChatRole.MODEL else ChatRole.USER
+        val list = finalizeList(_actionLogs.value, otherRole).toMutableList()
+        val last = list.lastOrNull()
+
+        val updatedText = if (last != null && last.role == role && last.isStreaming) {
+            val merged = mergeTranscriptChunk(last.summary, chunk)
+            list[list.lastIndex] = last.copy(
+                summary = merged,
+                timestampMs = System.currentTimeMillis(),
+                isStreaming = !finished,
+            )
+            merged
+        } else {
+            val cleaned = chunk.trimStart()
+            if (cleaned.isNotEmpty()) {
+                list += ActionLogEntry(
+                    id = nextLogId.getAndIncrement(),
+                    timestampMs = System.currentTimeMillis(),
+                    summary = cleaned,
+                    source = source,
+                    isLocal = false,
+                    role = role,
+                    isStreaming = !finished,
+                )
+            }
+            cleaned
+        }
+
+        _actionLogs.value = list.takeLast(100)
+        if (updatedText.isNotEmpty()) {
+            when (role) {
+                ChatRole.USER -> _liveUserTranscript.value = updatedText
+                ChatRole.MODEL -> _liveModelTranscript.value = updatedText
+                else -> Unit
+            }
+        }
+    }
+
+    @Synchronized
+    fun finalizeTranscript(role: ChatRole? = null) {
+        _actionLogs.value = finalizeList(_actionLogs.value, role)
+    }
+
+    private fun finalizeList(entries: List<ActionLogEntry>, role: ChatRole?): List<ActionLogEntry> {
+        var changed = false
+        val updated = entries.map { entry ->
+            if (entry.isStreaming && (role == null || entry.role == role)) {
+                changed = true
+                entry.copy(isStreaming = false)
+            } else {
+                entry
+            }
+        }
+        return if (changed) updated else entries
+    }
+
+    private fun mergeTranscriptChunk(existing: String, incoming: String): String {
+        if (incoming.isEmpty()) return existing
+        if (existing.isEmpty()) return incoming.trimStart()
+        return (existing + incoming).replace(Regex(" {2,}"), " ")
     }
 }
 
@@ -145,12 +247,9 @@ class TakeoffAccessibilityService : AccessibilityService() {
         AgentRuntimeRegistry.updateSnapshot(initial)
 
         serviceScope.launch {
-            combine(
-                AgentRuntimeRegistry.agentActive,
-                AgentRuntimeRegistry.statusText,
-            ) { active, status -> active to status }.collect { (active, status) ->
+            AgentRuntimeRegistry.agentActive.collect { active ->
                 if (active) {
-                    overlayController?.show("Takeoff: $status")
+                    overlayController?.show()
                 } else {
                     overlayController?.hide()
                 }
