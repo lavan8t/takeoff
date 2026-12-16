@@ -13,7 +13,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 
 data class ScreenDecision(
     val modelUsed: String,
@@ -53,13 +53,11 @@ data class GoalVerification(
 class DecisionsClient(
     private val apiKeyProvider: () -> String,
     private val modelCandidatesProvider: () -> List<String> = { MODEL_CHAIN },
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = TakeoffHttpClients.restHttpClient,
     private val bucket: TokenBucket = TokenBucket(maxTokens = 200),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val unavailableModelsUntilMs = ConcurrentHashMap<String, Long>()
 
     @Volatile
     var lastWorkingModel: String = MODEL_CHAIN.first()
@@ -110,7 +108,7 @@ class DecisionsClient(
                 ${snapshot.toUntrustedPromptBlock(limit = 45)}
             """.trimIndent()
 
-            val payload = buildMultimodalPayload(prompt, screenshotBase64)
+            val payload = buildMultimodalPayload(prompt, screenshotBase64, lowLatency = true)
             val (modelUsed, text) = callGenerateContentWithFallback(key, payload) ?: return@withContext null
             val obj = runCatching { JSONObject(extractJsonObject(text)) }.getOrNull() ?: return@withContext null
             ScreenDecision(
@@ -168,7 +166,7 @@ class DecisionsClient(
                 ${snapshot.toUntrustedPromptBlock(limit = 45)}
             """.trimIndent()
 
-            val payload = buildMultimodalPayload(prompt, screenshotBase64)
+            val payload = buildMultimodalPayload(prompt, screenshotBase64, lowLatency = true)
             val (modelUsed, text) = callGenerateContentWithFallback(key, payload) ?: return@withContext null
             val obj = runCatching { JSONObject(extractJsonObject(text)) }.getOrNull() ?: return@withContext null
             GoalVerification(
@@ -197,7 +195,7 @@ class DecisionsClient(
                 appendLine("Return strict JSON matching ConditionalDecision(primary, branches, fallback).")
                 appendLine(diff.toUntrustedPromptBlock())
             }
-            val payload = buildMultimodalPayload(prompt, screenshotBase64 = null)
+            val payload = buildMultimodalPayload(prompt, screenshotBase64 = null, lowLatency = true)
             val result = callGenerateContentWithFallback(key, payload) ?: return@withContext null
             val text = extractJsonObject(result.second)
             if (text.isBlank()) return@withContext null
@@ -210,7 +208,11 @@ class DecisionsClient(
         }
     }
 
-    private fun buildMultimodalPayload(prompt: String, screenshotBase64: String?): JSONObject {
+    private fun buildMultimodalPayload(
+        prompt: String,
+        screenshotBase64: String?,
+        lowLatency: Boolean = true,
+    ): JSONObject {
         val parts = JSONArray().put(JSONObject().put("text", prompt))
         if (!screenshotBase64.isNullOrEmpty()) {
             parts.put(
@@ -222,36 +224,99 @@ class DecisionsClient(
                 ),
             )
         }
+        val genConfig = JSONObject()
+            .put("responseMimeType", "application/json")
+            .put("temperature", 0.1)
+        if (lowLatency && !screenshotBase64.isNullOrEmpty()) {
+            genConfig.put("mediaResolution", "MEDIA_RESOLUTION_LOW")
+        }
         return JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            .put(
-                "generationConfig",
-                JSONObject()
-                    .put("responseMimeType", "application/json")
-                    .put("temperature", 0.1),
-            )
+            .put("generationConfig", genConfig)
+    }
+
+    private fun applyModelLowLatencyThinking(basePayload: JSONObject, model: String, stripOptional: Boolean): JSONObject {
+        val copy = JSONObject(basePayload.toString())
+        val gen = copy.optJSONObject("generationConfig") ?: JSONObject().also { copy.put("generationConfig", it) }
+        if (stripOptional) {
+            gen.remove("mediaResolution")
+            gen.remove("thinkingConfig")
+            return copy
+        }
+        val low = model.lowercase()
+        when {
+            low.contains("2.5") && !low.contains("pro") -> {
+                gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            }
+            low.contains("2.5") && low.contains("pro") -> {
+                gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 128))
+            }
+            low.contains("gemini-3") || low.contains("gemini-4") -> {
+                gen.put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
+            }
+        }
+        return copy
     }
 
     private fun callGenerateContentWithFallback(key: String, payload: JSONObject): Pair<String, String>? {
-        val models = modelCandidatesProvider()
+        val now = System.currentTimeMillis()
+        val rawModels = modelCandidatesProvider()
             .map { it.removePrefix("models/") }
             .distinct()
             .ifEmpty { MODEL_CHAIN }
-        val bodyBytes = payload.toString().toRequestBody("application/json".toMediaType())
 
-        for (model in models) {
-            val request = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key")
-                .post(bodyBytes)
-                .build()
-            val response = runCatching { client.newCall(request).execute() }.getOrNull() ?: continue
-            response.use { resp ->
-                if (!resp.isSuccessful) {
-                    if (resp.code in setOf(400, 403, 404)) {
-                        return@use
-                    }
-                    return null
+        val activeModels = rawModels.filter { model ->
+            val blockedUntil = unavailableModelsUntilMs[model] ?: 0L
+            now >= blockedUntil
+        }.ifEmpty {
+            unavailableModelsUntilMs.clear()
+            rawModels
+        }
+
+        for (model in activeModels) {
+            val tunedBytes = applyModelLowLatencyThinking(payload, model, stripOptional = false)
+                .toString()
+                .toRequestBody("application/json".toMediaType())
+            val firstTry = executeGenerateCall(key, model, tunedBytes)
+            if (firstTry.text != null) {
+                lastWorkingModel = model
+                unavailableModelsUntilMs.remove(model)
+                return model to firstTry.text
+            }
+            if (firstTry.httpCode == 400) {
+                val minimalBytes = applyModelLowLatencyThinking(payload, model, stripOptional = true)
+                    .toString()
+                    .toRequestBody("application/json".toMediaType())
+                val retryMinimal = executeGenerateCall(key, model, minimalBytes)
+                if (retryMinimal.text != null) {
+                    lastWorkingModel = model
+                    unavailableModelsUntilMs.remove(model)
+                    return model to retryMinimal.text
                 }
+            }
+            if (firstTry.httpCode in setOf(400, 403, 404, 429)) {
+                val cooldownMs = if (firstTry.httpCode == 429) 45_000L else UNAVAILABLE_COOLDOWN_MS
+                unavailableModelsUntilMs[model] = System.currentTimeMillis() + cooldownMs
+            }
+        }
+        return null
+    }
+
+    private data class CallResult(
+        val httpCode: Int,
+        val text: String?,
+    )
+
+    private fun executeGenerateCall(key: String, model: String, bodyBytes: okhttp3.RequestBody): CallResult {
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key")
+            .post(bodyBytes)
+            .build()
+        val response = runCatching { client.newCall(request).execute() }.getOrNull() ?: return CallResult(0, null)
+        return response.use { resp ->
+            if (!resp.isSuccessful) {
+                CallResult(resp.code, null)
+            } else {
                 val body = resp.body.string()
                 val text = JSONObject(body)
                     .optJSONArray("candidates")
@@ -261,13 +326,9 @@ class DecisionsClient(
                     ?.optJSONObject(0)
                     ?.optString("text")
                     .orEmpty()
-                if (text.isNotBlank()) {
-                    lastWorkingModel = model
-                    return model to text
-                }
+                CallResult(resp.code, text.takeIf { it.isNotBlank() })
             }
         }
-        return null
     }
 
     private fun extractJsonObject(raw: String): String {
@@ -279,6 +340,7 @@ class DecisionsClient(
     }
 
     companion object {
+        private const val UNAVAILABLE_COOLDOWN_MS = 10 * 60_000L
         val MODEL_CHAIN = listOf(
             "gemini-4-hydrogen",
             "gemini-3.8-flash",

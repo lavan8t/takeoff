@@ -28,7 +28,10 @@ sealed interface AgentAction {
 
     @Serializable
     @SerialName("scroll")
-    data class Scroll(val direction: ScrollDirection) : AgentAction
+    data class Scroll(
+        val direction: ScrollDirection,
+        val toBoundary: Boolean = false,
+    ) : AgentAction
 
     @Serializable
     @SerialName("back")

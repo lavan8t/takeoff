@@ -17,7 +17,6 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 enum class LiveSessionState {
     IDLE,
@@ -41,11 +40,7 @@ interface GeminiLiveCallbacks {
 class GeminiLiveClient(
     private val apiKeyProvider: () -> String,
     private val modelCandidatesProvider: () -> List<String> = { LIVE_MODEL_CHAIN },
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = TakeoffHttpClients.liveWebSocketClient,
 ) {
     private val timeoutScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(LiveSessionState.IDLE)
@@ -542,14 +537,19 @@ class GeminiLiveClient(
             .put(
                 functionDecl(
                     name = "scroll",
-                    description = "Scroll the current viewport.",
-                    properties = JSONObject().put(
-                        "direction",
-                        JSONObject()
-                            .put("type", "STRING")
-                            .put("enum", JSONArray(listOf("UP", "DOWN", "LEFT", "RIGHT")))
-                            .put("description", "Scroll direction"),
-                    ),
+                    description = "Scroll the current viewport. Set to_boundary=true when asked to reach the top or bottom of a list so Takeoff scrolls rapidly to the boundary in one call.",
+                    properties = JSONObject()
+                        .put(
+                            "direction",
+                            JSONObject()
+                                .put("type", "STRING")
+                                .put("enum", JSONArray(listOf("UP", "DOWN", "LEFT", "RIGHT")))
+                                .put("description", "Scroll direction"),
+                        )
+                        .put(
+                            "to_boundary",
+                            boolParam("Set true when scrolling to the very top or bottom of a feed or chat list"),
+                        ),
                     required = listOf("direction"),
                 ),
             )
@@ -590,7 +590,7 @@ class GeminiLiveClient(
             .put(
                 functionDecl(
                     name = "plan_with_decisions",
-                    description = "Consult the Gemini Decisions reasoning model (gemini-3.8-flash) to carefully verify screen context, disambiguate duplicate contacts/items (e.g. comparing timestamps), or pick the safest next action.",
+                    description = "Consult the fast Decisions multimodal planner to verify screen context, disambiguate duplicate contacts/items (e.g. comparing timestamps), or pick the safest next action.",
                     properties = JSONObject()
                         .put("goal", stringParam("Exact user goal to evaluate against the current screen")),
                     required = listOf("goal"),
@@ -637,7 +637,7 @@ class GeminiLiveClient(
             2. If an element (like a Search magnifying glass, 3-dot Menu, Drawer, or FAB) has a clear [ref], use tap(ref). If it has no clear ref or is an unlabeled icon, visually locate it or call plan_with_decisions(goal) and use tap_point(x_norm, y_norm, label)!
             3. After open_app (or any navigation), inspect CONTEXT, id= resource names, ACTIONS, and the live screen frame. If an app resumed inside an unrelated chat/subpage, press back or tap Navigate up first!
             4. When multiple contacts/items share a name, inspect timestamps/subtitles or call plan_with_decisions(goal) before tapping.
-            5. SCROLL TO END RULE: When asked to scroll to the top or bottom of a list, keep scrolling until reached_scroll_boundary=true (content_changed=false). Never stop arbitrarily after a few scrolls without reaching the boundary!
+            5. SCROLL TO END RULE: When asked to scroll to the top or bottom of a list, call scroll(direction, to_boundary=true) first, and continue until reached_scroll_boundary=true (content_changed=false). Never stop midway without reaching the boundary!
             6. VERIFICATION: done triggers a multimodal verification check against the live screen; only call done when the requested goal is genuinely complete on screen.
             SPEED RULE: NEVER reply with filler phrases like "Let me check on that", "Let me try that again", or "I am still working on this". Always emit the next tool call immediately without spoken preamble. Never call read_ui_tree before open_app, home, or back.
             Use open_app or home to switch apps; if open_app returns suggestions, retry with the exact label or package_name.$appsLine
@@ -656,12 +656,13 @@ class GeminiLiveClient(
             .put("responseModalities", JSONArray().put("AUDIO"))
             .apply {
                 if (includeLowLatencyConfig) {
+                    put("mediaResolution", "MEDIA_RESOLUTION_LOW")
                     when {
                         modelId.contains("gemini-4-live") -> {
                             put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
                         }
                         modelId.contains("2.5") -> {
-                            put("thinkingConfig", JSONObject().put("thinkingBudget", 256))
+                            put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                         }
                     }
                 }
@@ -694,7 +695,7 @@ class GeminiLiveClient(
                         .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                         .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                         .put("prefixPaddingMs", 20)
-                        .put("silenceDurationMs", 320),
+                        .put("silenceDurationMs", 260),
                 ),
             )
         }

@@ -78,6 +78,10 @@ fun SettingsScreen(
     onPreferredDecisionsModelChange: (String) -> Unit,
     screenStreamEnabled: Boolean,
     onScreenStreamEnabledChange: (Boolean) -> Unit,
+    pixelDiffGateEnabled: Boolean,
+    onPixelDiffGateEnabledChange: (Boolean) -> Unit,
+    fastCaptureActive: Boolean,
+    onToggleFastCapture: () -> Unit,
     discoveredModels: DiscoveredModels,
     onRefreshModels: () -> Unit,
     onBack: () -> Unit,
@@ -312,7 +316,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(Dimens.space12))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = getGroupedItemShape(0, 3),
+                    shape = getGroupedItemShape(0, 5),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
                     Row(
@@ -328,7 +332,11 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Streams live Accessibility frames to Gemini Live and Decisions verification",
+                                text = if (fastCaptureActive) {
+                                    "Hardware VirtualDisplay stream active at 448px"
+                                } else {
+                                    "Accessibility capture fallback active"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -344,10 +352,86 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "fast_hardware_capture") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = getGroupedItemShape(1, 5),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(Dimens.space16),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Hardware screen projection",
+                                style = LocalTakeoffTextStyles.current.listTitle,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (fastCaptureActive) {
+                                    "VirtualDisplay ImageReader running with zero 333ms cap"
+                                } else {
+                                    "Uses Android MediaProjection for low latency frames"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(Dimens.space12))
+                        val projInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                        FilledTonalButton(
+                            onClick = onToggleFastCapture,
+                            shapes = ButtonDefaults.shapes(),
+                            interactionSource = projInteraction,
+                        ) {
+                            Text(if (fastCaptureActive) "Stop" else "Start")
+                        }
+                    }
+                }
+            }
+
+            item(key = "pixel_diff_gate") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = getGroupedItemShape(2, 5),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(Dimens.space16),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Minimal network lag delta gate",
+                                style = LocalTakeoffTextStyles.current.listTitle,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Skips compressing and uploading unchanged screen frames",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = pixelDiffGateEnabled,
+                            onCheckedChange = {
+                                haptics.standard()
+                                onPixelDiffGateEnabledChange(it)
+                            },
+                        )
+                    }
+                }
+            }
+
             item(key = "live_model") {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = getGroupedItemShape(1, 3),
+                    shape = getGroupedItemShape(3, 5),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
                     Row(
@@ -417,7 +501,7 @@ fun SettingsScreen(
             item(key = "decisions_model") {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = getGroupedItemShape(2, 3),
+                    shape = getGroupedItemShape(4, 5),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
                     Column(

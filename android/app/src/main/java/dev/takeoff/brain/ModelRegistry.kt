@@ -28,10 +28,7 @@ data class DiscoveredModels(
 
 class ModelRegistry(
     private val apiKeyProvider: () -> String,
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = TakeoffHttpClients.restHttpClient,
 ) {
     private val _discovered = MutableStateFlow(DiscoveredModels())
     val discovered: StateFlow<DiscoveredModels> = _discovered.asStateFlow()

@@ -16,6 +16,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import java.io.ByteArrayOutputStream
+import dev.takeoff.capture.FastScreenCapturer
 import dev.takeoff.data.ChatHistoryStore
 import dev.takeoff.data.ChatSessionRecord
 import dev.takeoff.shared.apps.InstalledApp
@@ -27,6 +28,7 @@ import dev.takeoff.shared.tree.TreeDiff
 import dev.takeoff.shared.tree.UiBounds
 import dev.takeoff.shared.tree.UiNode
 import dev.takeoff.shared.tree.UiTreeSnapshot
+import dev.takeoff.shared.vision.FrameFingerprint
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +115,9 @@ object AgentRuntimeRegistry {
 
     @Volatile
     var latestScreenshotBase64: String? = null
+
+    @Volatile
+    var fastScreenCapturer: FastScreenCapturer? = null
 
     @Volatile
     var activeService: TakeoffAccessibilityService? = null
@@ -354,7 +359,7 @@ class TakeoffAccessibilityService : AccessibilityService() {
     private var lastSnapshot: UiTreeSnapshot? = null
     private var overlayController: TakeoffOverlayController? = null
     private var lastScreenshotAtMs: Long = 0L
-    private var lastStreamFrameHash: Int = 0
+    private var lastFallbackFingerprint: FrameFingerprint? = null
 
     @Volatile
     private var pendingSettleSignal: CompletableDeferred<String>? = null
@@ -436,24 +441,31 @@ class TakeoffAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun startScreenStream(intervalMs: Long = 1000L, onFrameBase64: (String) -> Unit) {
+    fun startScreenStream(
+        intervalMs: Long = 220L,
+        pixelDiffGate: Boolean = true,
+        onFrameBase64: (String) -> Unit,
+    ) {
         stopScreenStream()
-        lastStreamFrameHash = 0
+        lastFallbackFingerprint = null
+        AgentRuntimeRegistry.fastScreenCapturer?.resetStreamDeltaGate()
         screenStreamJob = serviceScope.launch {
             while (AgentRuntimeRegistry.agentActive.value) {
                 val snap = lastSnapshot ?: captureTreeSnapshot()
+                val projectionReady = AgentRuntimeRegistry.fastScreenCapturer?.isReady() == true
                 if (snap.packageName.isNotEmpty() && snap.packageName != packageName) {
-                    val b64 = captureScreenJpegBase64()
+                    val b64 = captureScreenJpegBase64(onlyIfChanged = pixelDiffGate)
                     if (!b64.isNullOrEmpty()) {
                         AgentRuntimeRegistry.latestScreenshotBase64 = b64
-                        val h = b64.hashCode()
-                        if (h != lastStreamFrameHash) {
-                            lastStreamFrameHash = h
-                            onFrameBase64(b64)
-                        }
+                        onFrameBase64(b64)
                     }
                 }
-                delay(intervalMs.coerceAtLeast(500L))
+                val stepMs = if (projectionReady) {
+                    intervalMs.coerceIn(180L, 400L)
+                } else {
+                    450L
+                }
+                delay(stepMs)
             }
         }
     }
@@ -461,71 +473,105 @@ class TakeoffAccessibilityService : AccessibilityService() {
     fun stopScreenStream() {
         screenStreamJob?.cancel()
         screenStreamJob = null
-        lastStreamFrameHash = 0
+        lastFallbackFingerprint = null
     }
 
-    suspend fun captureScreenJpegBase64(): String? = withContext(Dispatchers.Main.immediate) {
-        val elapsedSinceLast = SystemClock.elapsedRealtime() - lastScreenshotAtMs
-        if (elapsedSinceLast < 360L && !AgentRuntimeRegistry.latestScreenshotBase64.isNullOrEmpty()) {
-            return@withContext AgentRuntimeRegistry.latestScreenshotBase64
-        }
-
-        val rawBitmap = withTimeoutOrNull(1200L) {
-            suspendCancellableCoroutine<Bitmap?> { cont ->
-                runCatching {
-                    takeScreenshot(
-                        Display.DEFAULT_DISPLAY,
-                        mainExecutor,
-                        object : TakeScreenshotCallback {
-                            override fun onSuccess(screenshot: ScreenshotResult) {
-                                val buffer = screenshot.hardwareBuffer
-                                val copied = runCatching {
-                                    val hw = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
-                                    val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
-                                    hw?.recycle()
-                                    soft
-                                }.getOrNull()
-                                runCatching { buffer.close() }
-                                if (cont.isActive) cont.resume(copied) else copied?.recycle()
-                            }
-
-                            override fun onFailure(errorCode: Int) {
-                                if (cont.isActive) cont.resume(null)
-                            }
-                        },
-                    )
-                }.onFailure {
-                    if (cont.isActive) cont.resume(null)
-                }
-            }
-        } ?: return@withContext AgentRuntimeRegistry.latestScreenshotBase64
-
-        lastScreenshotAtMs = SystemClock.elapsedRealtime()
-        val encoded = withContext(Dispatchers.Default) {
-            runCatching {
-                val targetW = 540
-                val scaled = if (rawBitmap.width > targetW && rawBitmap.height > 0) {
-                    val targetH = ((rawBitmap.height.toFloat() / rawBitmap.width.toFloat()) * targetW)
-                        .toInt()
-                        .coerceAtLeast(1)
-                    Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true)
+    suspend fun captureScreenJpegBase64(onlyIfChanged: Boolean = false): String? {
+        val capturer = AgentRuntimeRegistry.fastScreenCapturer
+        if (capturer != null && capturer.isReady()) {
+            val hwFrame = capturer.captureLatestJpegBase64(
+                onlyIfChanged = onlyIfChanged,
+                jpegQuality = if (onlyIfChanged) {
+                    FastScreenCapturer.STREAM_JPEG_QUALITY
                 } else {
-                    rawBitmap
-                }
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 62, out)
-                if (scaled !== rawBitmap) {
-                    scaled.recycle()
-                }
-                rawBitmap.recycle()
-                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            }.getOrNull()
+                    FastScreenCapturer.DECISION_JPEG_QUALITY
+                },
+            )
+            if (hwFrame != null) {
+                AgentRuntimeRegistry.latestScreenshotBase64 = hwFrame.base64Jpeg
+                return hwFrame.base64Jpeg
+            }
+            if (onlyIfChanged) {
+                return null
+            }
+            capturer.cachedBase64()?.let { return it }
         }
-        if (!encoded.isNullOrEmpty()) {
-            AgentRuntimeRegistry.latestScreenshotBase64 = encoded
-        }
-        encoded
+
+        return captureFallbackAccessibilityJpegBase64(onlyIfChanged = onlyIfChanged)
     }
+
+    private suspend fun captureFallbackAccessibilityJpegBase64(onlyIfChanged: Boolean): String? =
+        withContext(Dispatchers.Main.immediate) {
+            val elapsedSinceLast = SystemClock.elapsedRealtime() - lastScreenshotAtMs
+            if (elapsedSinceLast < 360L) {
+                return@withContext if (onlyIfChanged) null else AgentRuntimeRegistry.latestScreenshotBase64
+            }
+
+            val rawBitmap = withTimeoutOrNull(1100L) {
+                suspendCancellableCoroutine<Bitmap?> { cont ->
+                    runCatching {
+                        takeScreenshot(
+                            Display.DEFAULT_DISPLAY,
+                            mainExecutor,
+                            object : TakeScreenshotCallback {
+                                override fun onSuccess(screenshot: ScreenshotResult) {
+                                    val buffer = screenshot.hardwareBuffer
+                                    val copied = runCatching {
+                                        val hw = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                        val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                        hw?.recycle()
+                                        soft
+                                    }.getOrNull()
+                                    runCatching { buffer.close() }
+                                    if (cont.isActive) cont.resume(copied) else copied?.recycle()
+                                }
+
+                                override fun onFailure(errorCode: Int) {
+                                    if (cont.isActive) cont.resume(null)
+                                }
+                            },
+                        )
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            } ?: return@withContext if (onlyIfChanged) null else AgentRuntimeRegistry.latestScreenshotBase64
+
+            lastScreenshotAtMs = SystemClock.elapsedRealtime()
+            val encoded = withContext(Dispatchers.Default) {
+                runCatching {
+                    val targetW = FastScreenCapturer.TARGET_STREAM_WIDTH
+                    val scaled = if (rawBitmap.width > targetW && rawBitmap.height > 0) {
+                        val targetH = ((rawBitmap.height.toFloat() / rawBitmap.width.toFloat()) * targetW)
+                            .toInt()
+                            .coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true)
+                    } else {
+                        rawBitmap
+                    }
+                    val fp = FastScreenCapturer.computeFingerprintFromBitmap(scaled)
+                    val changed = !onlyIfChanged || FrameFingerprint.hasMeaningfulChange(lastFallbackFingerprint, fp)
+                    if (!changed) {
+                        if (scaled !== rawBitmap) scaled.recycle()
+                        rawBitmap.recycle()
+                        return@runCatching null
+                    }
+                    lastFallbackFingerprint = fp
+                    val out = ByteArrayOutputStream(18_432)
+                    val q = if (onlyIfChanged) FastScreenCapturer.STREAM_JPEG_QUALITY else FastScreenCapturer.DECISION_JPEG_QUALITY
+                    scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+                    if (scaled !== rawBitmap) {
+                        scaled.recycle()
+                    }
+                    rawBitmap.recycle()
+                    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                }.getOrNull()
+            }
+            if (!encoded.isNullOrEmpty()) {
+                AgentRuntimeRegistry.latestScreenshotBase64 = encoded
+            }
+            encoded
+        }
 
     suspend fun readTreeForAgent(): UiTreeSnapshot = withContext(Dispatchers.Main.immediate) {
         val snapshot = captureTreeSnapshot()
@@ -752,13 +798,18 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 )
             }
             is AgentAction.Scroll -> {
-                val scrolled = dispatchScroll(action.direction)
-                AgentRuntimeRegistry.appendLog("Scroll ${action.direction.name}", "Executor", isLocal = true)
-                Triple(
-                    scrolled,
-                    if (scrolled) "Scrolled ${action.direction.name}" else "Scroll failed",
-                    220L,
-                )
+                if (action.toBoundary) {
+                    val boundaryOutcome = scrollToBoundary(action.direction)
+                    Triple(boundaryOutcome.success, boundaryOutcome.message, 0L)
+                } else {
+                    val scrolled = dispatchScroll(action.direction, strokeMs = 160L)
+                    AgentRuntimeRegistry.appendLog("Scroll ${action.direction.name}", "Executor", isLocal = true)
+                    Triple(
+                        scrolled,
+                        if (scrolled) "Scrolled ${action.direction.name}" else "Scroll failed",
+                        190L,
+                    )
+                }
             }
             AgentAction.Back -> {
                 val backed = performGlobalAction(GLOBAL_ACTION_BACK)
@@ -828,8 +879,9 @@ class TakeoffAccessibilityService : AccessibilityService() {
         pendingSettleSignal = signal
         try {
             val changed = withTimeoutOrNull(maxWaitMs) { signal.await() }
-            if (changed != null) {
-                delay(50L)
+            val hwSettled = AgentRuntimeRegistry.fastScreenCapturer?.awaitMotionSettled(120L) == true
+            if (changed != null && !hwSettled) {
+                delay(45L)
             }
         } finally {
             if (pendingSettleSignal === signal) {
@@ -839,14 +891,69 @@ class TakeoffAccessibilityService : AccessibilityService() {
         }
     }
 
+    private data class BoundaryScrollResult(val success: Boolean, val message: String)
+
+    private suspend fun scrollToBoundary(direction: ScrollDirection): BoundaryScrollResult {
+        val capturer = AgentRuntimeRegistry.fastScreenCapturer
+        var consecutiveSame = 0
+        var steps = 0
+        var prevSnapshot = lastSnapshot ?: captureTreeSnapshot()
+        var prevFp = capturer?.currentFingerprint()
+
+        for (i in 0 until MAX_BOUNDARY_SCROLLS) {
+            if (!AgentRuntimeRegistry.agentActive.value) break
+            val scrolled = dispatchScroll(direction, strokeMs = 135L)
+            if (!scrolled) break
+            steps++
+            if (capturer?.awaitMotionSettled(130L) != true) {
+                delay(125L)
+            }
+            val nextSnapshot = captureTreeSnapshot()
+            val nextFp = capturer?.currentFingerprint()
+            val treeUnchanged = nextSnapshot.signatureHash() == prevSnapshot.signatureHash() &&
+                nextSnapshot.nodes.map { it.label } == prevSnapshot.nodes.map { it.label }
+            val pixelsUnchanged = if (prevFp != null && nextFp != null) {
+                FrameFingerprint.isSettled(prevFp, nextFp, settleThreshold = 0.01f)
+            } else {
+                true
+            }
+            if (treeUnchanged && pixelsUnchanged) {
+                consecutiveSame++
+                if (consecutiveSame >= 2) {
+                    lastSnapshot = nextSnapshot
+                    AgentRuntimeRegistry.updateSnapshot(nextSnapshot)
+                    AgentRuntimeRegistry.appendLog(
+                        "Scrolled ${direction.name} to boundary ($steps flings)",
+                        "Executor",
+                        isLocal = true,
+                    )
+                    return BoundaryScrollResult(true, "Reached scroll boundary (${direction.name}) after $steps flings")
+                }
+            } else {
+                consecutiveSame = 0
+            }
+            prevSnapshot = nextSnapshot
+            prevFp = nextFp
+        }
+
+        lastSnapshot = prevSnapshot
+        AgentRuntimeRegistry.updateSnapshot(prevSnapshot)
+        AgentRuntimeRegistry.appendLog(
+            "Scrolled ${direction.name} $steps flings",
+            "Executor",
+            isLocal = true,
+        )
+        return BoundaryScrollResult(steps > 0, "Scrolled ${direction.name} $steps flings")
+    }
+
     private suspend fun dispatchTap(ref: Int, snapshot: UiTreeSnapshot): Boolean {
         val node = snapshot.findByRef(ref) ?: return false
         val path = Path().apply {
             moveTo(node.bounds.centerX.toFloat(), node.bounds.centerY.toFloat())
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 48L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val gestureOk = runGestureWithOverlayPassthrough(800L, gesture)
+        val gestureOk = runGestureWithOverlayPassthrough(700L, gesture)
 
         val finalOk = if (gestureOk) {
             true
@@ -865,9 +972,9 @@ class TakeoffAccessibilityService : AccessibilityService() {
         val path = Path().apply {
             moveTo(px, py)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 48L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val ok = runGestureWithOverlayPassthrough(800L, gesture)
+        val ok = runGestureWithOverlayPassthrough(700L, gesture)
         val tag = label.ifEmpty { "${px.toInt()},${py.toInt()}" }
         AgentRuntimeRegistry.appendLog(
             if (ok) "Tap point [$tag]" else "Tap point failed [$tag]",
@@ -927,12 +1034,12 @@ class TakeoffAccessibilityService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    private suspend fun dispatchScroll(direction: ScrollDirection): Boolean {
+    private suspend fun dispatchScroll(direction: ScrollDirection, strokeMs: Long = 160L): Boolean {
         val dm = resources.displayMetrics
         val cx = dm.widthPixels / 2f
         val cy = dm.heightPixels / 2f
         val dx = dm.widthPixels * 0.3f
-        val dy = dm.heightPixels * 0.25f
+        val dy = dm.heightPixels * 0.28f
 
         val path = Path().apply {
             when (direction) {
@@ -954,9 +1061,9 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 }
             }
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 200L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, strokeMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return runGestureWithOverlayPassthrough(900L, gesture)
+        return runGestureWithOverlayPassthrough(800L, gesture)
     }
 
     private suspend fun runGestureWithOverlayPassthrough(
@@ -992,5 +1099,6 @@ class TakeoffAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val MAX_COLLECTED_NODES = 160
+        private const val MAX_BOUNDARY_SCROLLS = 18
     }
 }

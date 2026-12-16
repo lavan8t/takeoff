@@ -69,6 +69,8 @@ fun SetupScreen(
     micGranted: Boolean,
     notificationsGranted: Boolean,
     hasApiKey: Boolean,
+    fastCaptureActive: Boolean,
+    onRequestFastCapture: () -> Unit,
     onRequestMic: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -105,6 +107,15 @@ fun SetupScreen(
                 onAction = {
                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 },
+            ),
+        )
+        add(
+            SetupStep(
+                title = "Fast Hardware Capture",
+                subtitle = "Persistent downscaled MediaProjection VirtualDisplay eliminates screenshot lag",
+                completed = fastCaptureActive,
+                actionLabel = if (fastCaptureActive) "Active" else "Enable",
+                onAction = onRequestFastCapture,
             ),
         )
         add(

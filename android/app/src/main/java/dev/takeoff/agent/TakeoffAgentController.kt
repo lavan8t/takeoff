@@ -208,7 +208,10 @@ class TakeoffAgentController(
                                 voicePipeline.startPlaybackIfNeeded()
                             }
                             if (preferences.screenStreamEnabled.value) {
-                                AgentRuntimeRegistry.activeService?.startScreenStream(intervalMs = 1000L) { frameB64 ->
+                                AgentRuntimeRegistry.activeService?.startScreenStream(
+                                    intervalMs = 220L,
+                                    pixelDiffGate = preferences.pixelDiffGateEnabled.value,
+                                ) { frameB64 ->
                                     liveClient.sendVideoFrameBase64(frameB64)
                                 }
                             }
@@ -403,7 +406,7 @@ class TakeoffAgentController(
                 val dir = runCatching {
                     ScrollDirection.valueOf(args.optString("direction", "DOWN").uppercase())
                 }.getOrDefault(ScrollDirection.DOWN)
-                AgentAction.Scroll(dir)
+                AgentAction.Scroll(dir, toBoundary = args.optBoolean("to_boundary", false))
             }
             "back" -> AgentAction.Back
             "home" -> AgentAction.Home
@@ -466,13 +469,13 @@ class TakeoffAgentController(
         val result = service.executeActionAndSettle(action, micConfirmed = micConfirmed)
 
         if (action is AgentAction.Scroll) {
-            lastScrollReachedEnd = !result.contentChanged
+            lastScrollReachedEnd = !result.contentChanged || result.message.contains("boundary", ignoreCase = true)
         } else if (action !is AgentAction.Wait) {
             lastScrollReachedEnd = false
         }
 
         val postActionShot = if (action !is AgentAction.Done && action !is AgentAction.Wait) {
-            service.captureScreenJpegBase64()?.also { b64 ->
+            service.captureScreenJpegBase64(onlyIfChanged = false)?.also { b64 ->
                 if (preferences.screenStreamEnabled.value) {
                     liveClient.sendVideoFrameBase64(b64)
                 }
@@ -506,10 +509,10 @@ class TakeoffAgentController(
             .put("message", result.message)
             .put("content_changed", result.contentChanged)
             .put("stuck_loop_detected", stuck)
-            .put("ui_tree", result.snapshot.toUntrustedPromptBlock(limit = 45))
+            .put("ui_tree", result.snapshot.toUntrustedPromptBlock(limit = 34))
 
         if (action is AgentAction.Scroll) {
-            output.put("reached_scroll_boundary", !result.contentChanged)
+            output.put("reached_scroll_boundary", lastScrollReachedEnd)
         }
 
         if (stuck && latestUserGoal.isNotEmpty()) {
@@ -563,7 +566,7 @@ class TakeoffAgentController(
         AgentRuntimeRegistry.activeService?.stopScreenStream()
         voicePipeline.stopCapture()
         liveClient.disconnect()
-        TakeoffAgentService.stop(appContext)
+        TakeoffAgentService.stopVoiceSession(appContext)
         AgentRuntimeRegistry.setAgentActive(false)
         AgentRuntimeRegistry.setError(errorMessage)
         if (!reason.isNullOrBlank()) {

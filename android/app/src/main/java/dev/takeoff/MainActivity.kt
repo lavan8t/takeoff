@@ -1,13 +1,16 @@
 package dev.takeoff
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -23,6 +26,8 @@ import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.NavDisplay
 import dev.takeoff.a11y.AgentRuntimeRegistry
 import dev.takeoff.a11y.InstalledAppsHelper
+import dev.takeoff.brain.TakeoffHttpClients
+import dev.takeoff.service.TakeoffAgentService
 import dev.takeoff.ui.animation.TakeoffPageTransitions
 import dev.takeoff.ui.screens.HistoryScreen
 import dev.takeoff.ui.screens.HomeScreen
@@ -69,6 +74,15 @@ class MainActivity : ComponentActivity() {
         notificationPromptAttempted = true
     }
 
+    private val projectionPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            TakeoffAgentService.startProjection(this, result.resultCode, data)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -89,8 +103,17 @@ class MainActivity : ComponentActivity() {
             val preferredLiveModel by prefs.preferredLiveModel.collectAsState()
             val preferredDecisionsModel by prefs.preferredDecisionsModel.collectAsState()
             val screenStreamEnabled by prefs.screenStreamEnabled.collectAsState()
+            val pixelDiffGateEnabled by prefs.pixelDiffGateEnabled.collectAsState()
+            val projectionActive by takeoffApp.fastScreenCapturer.projectionActive.collectAsState()
             val discoveredModels by controller.modelRegistry.discovered.collectAsState()
             val uiScope = rememberCoroutineScope()
+
+            LaunchedEffect(apiKey) {
+                if (apiKey.isNotBlank()) {
+                    TakeoffHttpClients.warmUpAsync()
+                    controller.modelRegistry.refreshIfNeeded(force = false)
+                }
+            }
 
             val serviceConnected by AgentRuntimeRegistry.serviceConnected.collectAsState()
             val agentActive by AgentRuntimeRegistry.agentActive.collectAsState()
@@ -181,6 +204,8 @@ class MainActivity : ComponentActivity() {
                                     micGranted = micGranted,
                                     notificationsGranted = notificationsGranted,
                                     hasApiKey = apiKey.isNotBlank(),
+                                    fastCaptureActive = projectionActive,
+                                    onRequestFastCapture = { toggleFastScreenCapture(projectionActive) },
                                     onRequestMic = { requestMicPermissionFromSetup() },
                                     onRequestNotifications = { requestNotificationsFromSetup() },
                                     onOpenSettings = { backStack.add(TakeoffRoute.Settings) },
@@ -196,13 +221,22 @@ class MainActivity : ComponentActivity() {
                                     usePureBlack = usePureBlack,
                                     onPureBlackChange = { prefs.setUsePureBlack(it) },
                                     apiKey = apiKey,
-                                    onApiKeyChange = { prefs.setApiKey(it) },
+                                    onApiKeyChange = {
+                                        prefs.setApiKey(it)
+                                        if (it.isNotBlank()) {
+                                            TakeoffHttpClients.warmUpAsync()
+                                        }
+                                    },
                                     preferredLiveModel = preferredLiveModel,
                                     onPreferredLiveModelChange = { prefs.setPreferredLiveModel(it) },
                                     preferredDecisionsModel = preferredDecisionsModel,
                                     onPreferredDecisionsModelChange = { prefs.setPreferredDecisionsModel(it) },
                                     screenStreamEnabled = screenStreamEnabled,
                                     onScreenStreamEnabledChange = { prefs.setScreenStreamEnabled(it) },
+                                    pixelDiffGateEnabled = pixelDiffGateEnabled,
+                                    onPixelDiffGateEnabledChange = { prefs.setPixelDiffGateEnabled(it) },
+                                    fastCaptureActive = projectionActive,
+                                    onToggleFastCapture = { toggleFastScreenCapture(projectionActive) },
                                     discoveredModels = discoveredModels,
                                     onRefreshModels = {
                                         uiScope.launch {
@@ -262,6 +296,16 @@ class MainActivity : ComponentActivity() {
         } else {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    private fun toggleFastScreenCapture(currentlyActive: Boolean) {
+        if (currentlyActive) {
+            TakeoffAgentService.stopProjection(this)
+            return
+        }
+        requestNotificationPermissionIfNeeded()
+        val mgr = getSystemService(MediaProjectionManager::class.java) ?: return
+        projectionPermissionLauncher.launch(mgr.createScreenCaptureIntent())
     }
 
     private fun requestNotificationPermissionIfNeeded() {

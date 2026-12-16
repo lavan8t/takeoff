@@ -42,6 +42,9 @@ class TakeoffPreferences(context: Context) {
     private val _screenStreamEnabled = MutableStateFlow(prefs.getBoolean(KEY_SCREEN_STREAM, true))
     val screenStreamEnabled: StateFlow<Boolean> = _screenStreamEnabled.asStateFlow()
 
+    private val _pixelDiffGateEnabled = MutableStateFlow(prefs.getBoolean(KEY_PIXEL_DIFF_GATE, true))
+    val pixelDiffGateEnabled: StateFlow<Boolean> = _pixelDiffGateEnabled.asStateFlow()
+
     fun currentApiKey(): String = _apiKey.value
 
     fun setApiKey(rawKey: String) {
@@ -102,6 +105,11 @@ class TakeoffPreferences(context: Context) {
     fun setScreenStreamEnabled(enabled: Boolean) {
         _screenStreamEnabled.value = enabled
         prefs.edit().putBoolean(KEY_SCREEN_STREAM, enabled).apply()
+    }
+
+    fun setPixelDiffGateEnabled(enabled: Boolean) {
+        _pixelDiffGateEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_PIXEL_DIFF_GATE, enabled).apply()
     }
 
     private fun loadApiKey(): String {
@@ -175,5 +183,6 @@ class TakeoffPreferences(context: Context) {
         private const val KEY_LIVE_MODEL = "preferred_live_model"
         private const val KEY_DECISIONS_MODEL = "preferred_decisions_model"
         private const val KEY_SCREEN_STREAM = "screen_stream_enabled"
+        private const val KEY_PIXEL_DIFF_GATE = "pixel_diff_gate_enabled"
     }
 }
