@@ -129,6 +129,7 @@ class TakeoffAgentController(
             if (withVoice) "Connecting Live voice session" else "Connecting Live command session",
             "LiveAPI",
             isLocal = false,
+            role = ChatRole.SYSTEM,
         )
 
         if (withVoice && hasMic) {
@@ -144,7 +145,12 @@ class TakeoffAgentController(
                 override fun onSetupComplete() {
                     scope.launch {
                         AgentRuntimeRegistry.setStatusText(if (withVoice) "Listening" else "Thinking")
-                        AgentRuntimeRegistry.appendLog("Live session ready", "LiveAPI", isLocal = false)
+                        AgentRuntimeRegistry.appendLog(
+                            "Live session ready",
+                            "LiveAPI",
+                            isLocal = false,
+                            role = ChatRole.SYSTEM,
+                        )
                         if (withVoice) {
                             voicePipeline.startCapture()
                         } else {
@@ -202,7 +208,12 @@ class TakeoffAgentController(
 
                 override fun onError(message: String) {
                     scope.launch {
-                        AgentRuntimeRegistry.appendLog("Live error: $message", "LiveAPI", isLocal = false)
+                        AgentRuntimeRegistry.appendLog(
+                            "Live error: $message",
+                            "LiveAPI",
+                            isLocal = false,
+                            role = ChatRole.SYSTEM,
+                        )
                         stopSession(errorMessage = message)
                     }
                 }

@@ -20,12 +20,11 @@ class GeminiLiveClientTest {
         val modalities = genConfig.getJSONArray("responseModalities")
         assertEquals("AUDIO", modalities.getString(0))
         assertEquals(0, genConfig.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
-        assertEquals(
-            320,
-            setup.getJSONObject("realtimeInputConfig")
-                .getJSONObject("automaticActivityDetection")
-                .getInt("silenceDurationMs"),
-        )
+        val vad = setup.getJSONObject("realtimeInputConfig")
+            .getJSONObject("automaticActivityDetection")
+        assertEquals(320, vad.getInt("silenceDurationMs"))
+        assertEquals("START_SENSITIVITY_HIGH", vad.getString("startOfSpeechSensitivity"))
+        assertEquals("END_SENSITIVITY_HIGH", vad.getString("endOfSpeechSensitivity"))
         assertTrue(setup.has("systemInstruction"))
         val sysText = setup.getJSONObject("systemInstruction")
             .getJSONArray("parts")

@@ -1,8 +1,14 @@
 package dev.takeoff.brain
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -35,11 +41,12 @@ interface GeminiLiveCallbacks {
 class GeminiLiveClient(
     private val apiKeyProvider: () -> String,
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
         .build(),
 ) {
+    private val timeoutScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(LiveSessionState.IDLE)
     val state: StateFlow<LiveSessionState> = _state.asStateFlow()
 
@@ -48,6 +55,9 @@ class GeminiLiveClient(
 
     @Volatile
     private var setupReady = false
+
+    @Volatile
+    private var setupTimeoutJob: Job? = null
 
     @Volatile
     private var languageHintsFallbackUsed = false
@@ -89,7 +99,8 @@ class GeminiLiveClient(
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$key"
         val request = Request.Builder().url(url).build()
 
-        socket = client.newWebSocket(
+        lateinit var activeWebSocket: WebSocket
+        activeWebSocket = client.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -115,6 +126,8 @@ class GeminiLiveClient(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     if (socket !== webSocket) return
+                    setupTimeoutJob?.cancel()
+                    setupTimeoutJob = null
                     val wasReady = setupReady
                     setupReady = false
                     socket = null
@@ -136,6 +149,8 @@ class GeminiLiveClient(
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (socket !== webSocket) return
+                    setupTimeoutJob?.cancel()
+                    setupTimeoutJob = null
                     val wasReady = setupReady
                     setupReady = false
                     socket = null
@@ -159,6 +174,26 @@ class GeminiLiveClient(
                 }
             },
         )
+        socket = activeWebSocket
+
+        setupTimeoutJob = timeoutScope.launch {
+            delay(SETUP_TIMEOUT_MS)
+            if (socket !== activeWebSocket || setupReady) return@launch
+            if (includeLowLatencyConfig || includeLanguageHints) {
+                lowLatencyConfigFallbackUsed = true
+                languageHintsFallbackUsed = true
+                openSocket(
+                    callbacks = callbacks,
+                    includeLanguageHints = false,
+                    includeLowLatencyConfig = false,
+                    installedAppNames = installedAppNames,
+                )
+            } else {
+                disconnectSocketOnly()
+                _state.value = LiveSessionState.ERROR
+                callbacks.onError("Timed out waiting for Gemini Live setup. Check internet or API key.")
+            }
+        }
     }
 
     private fun isLowLatencyReject(code: Int, detail: String): Boolean {
@@ -234,6 +269,8 @@ class GeminiLiveClient(
     }
 
     private fun disconnectSocketOnly() {
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = null
         setupReady = false
         val existing = socket
         socket = null
@@ -244,6 +281,8 @@ class GeminiLiveClient(
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
 
         if (root.has("setupComplete")) {
+            setupTimeoutJob?.cancel()
+            setupTimeoutJob = null
             setupReady = true
             _state.value = LiveSessionState.ACTIVE
             callbacks.onSetupComplete()
@@ -423,9 +462,9 @@ class GeminiLiveClient(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-            .take(120)
+            .take(80)
             .joinToString(", ")
-            .take(2000)
+            .take(1200)
         val appsLine = if (appSummary.isNotEmpty()) {
             "\nInstalled apps on this device: $appSummary."
         } else {
@@ -481,8 +520,8 @@ class GeminiLiveClient(
                     "automaticActivityDetection",
                     JSONObject()
                         .put("disabled", false)
-                        .put("startSensitivity", "START_SENSITIVITY_HIGH")
-                        .put("endSensitivity", "END_SENSITIVITY_HIGH")
+                        .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                         .put("prefixPaddingMs", 20)
                         .put("silenceDurationMs", 320),
                 ),
@@ -521,5 +560,6 @@ class GeminiLiveClient(
 
     companion object {
         const val MODEL_ID = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+        private const val SETUP_TIMEOUT_MS = 6000L
     }
 }
