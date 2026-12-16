@@ -1,9 +1,7 @@
 package dev.takeoff.ui.screens
 
-import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.PowerManager
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -29,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.takeoff.a11y.InstalledAppsHelper
 import dev.takeoff.ui.components.HapticTier
 import dev.takeoff.ui.components.TakeoffAppBarTitle
 import dev.takeoff.ui.components.TakeoffBackButton
@@ -56,17 +56,14 @@ private data class SetupStep(
     val onAction: () -> Unit,
 )
 
-private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
-    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
-    return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
-}
-
 @Composable
 fun SetupScreen(
     serviceConnected: Boolean,
     micGranted: Boolean,
+    notificationsGranted: Boolean,
     hasApiKey: Boolean,
     onRequestMic: () -> Unit,
+    onRequestNotifications: () -> Unit,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -75,55 +72,102 @@ fun SetupScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    var batteryExempted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    var batteryExempted by remember { mutableStateOf(InstalledAppsHelper.isIgnoringBatteryOptimizations(context)) }
+    var overlayGranted by remember { mutableStateOf(InstalledAppsHelper.hasOverlayPermission(context)) }
+    var indexedAppCount by remember { mutableIntStateOf(InstalledAppsHelper.queryLaunchableApps(context).size) }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                batteryExempted = isIgnoringBatteryOptimizations(context)
+                batteryExempted = InstalledAppsHelper.isIgnoringBatteryOptimizations(context)
+                overlayGranted = InstalledAppsHelper.hasOverlayPermission(context)
+                indexedAppCount = InstalledAppsHelper.queryLaunchableApps(context).size
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val steps = listOf(
-        SetupStep(
-            title = "Accessibility Service",
-            subtitle = "Reads UI tree diffs and dispatches local gestures",
-            completed = serviceConnected,
-            actionLabel = if (serviceConnected) "Enabled" else "Enable",
-            onAction = {
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            },
-        ),
-        SetupStep(
-            title = "Microphone Access",
-            subtitle = "Streams voice only on explicit push-to-talk trigger",
-            completed = micGranted,
-            actionLabel = if (micGranted) "Granted" else "Grant",
-            onAction = onRequestMic,
-        ),
-        SetupStep(
-            title = "Gemini API Key",
-            subtitle = "Stored on device using Android Keystore encryption",
-            completed = hasApiKey,
-            actionLabel = if (hasApiKey) "Saved" else "Add Key",
-            onAction = onOpenSettings,
-        ),
-        SetupStep(
-            title = "Battery Exemption",
-            subtitle = "Set Unrestricted battery and Autostart so background service stays alive",
-            completed = batteryExempted,
-            actionLabel = if (batteryExempted) "Unrestricted" else "Open",
-            onAction = {
-                val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.fromParts("package", context.packageName, null)
-                }
-                context.startActivity(details)
-            },
-        ),
-    )
+    val steps = buildList {
+        add(
+            SetupStep(
+                title = "Accessibility Service",
+                subtitle = "Reads UI tree diffs and dispatches local gestures",
+                completed = serviceConnected,
+                actionLabel = if (serviceConnected) "Enabled" else "Enable",
+                onAction = {
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                },
+            ),
+        )
+        add(
+            SetupStep(
+                title = "Microphone Access",
+                subtitle = "Streams voice only on explicit push to talk trigger",
+                completed = micGranted,
+                actionLabel = if (micGranted) "Granted" else "Grant",
+                onAction = onRequestMic,
+            ),
+        )
+        add(
+            SetupStep(
+                title = "Display Over Other Apps",
+                subtitle = "Allows launching any installed app reliably from the background on Android 14 to 16",
+                completed = overlayGranted,
+                actionLabel = if (overlayGranted) "Allowed" else "Allow",
+                onAction = { InstalledAppsHelper.openOverlayPermissionSettings(context) },
+            ),
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            add(
+                SetupStep(
+                    title = "Notifications",
+                    subtitle = "Keeps the foreground microphone service active across apps",
+                    completed = notificationsGranted,
+                    actionLabel = if (notificationsGranted) "Allowed" else "Allow",
+                    onAction = onRequestNotifications,
+                ),
+            )
+        }
+        add(
+            SetupStep(
+                title = "Gemini API Key",
+                subtitle = "Stored on device using Android Keystore encryption",
+                completed = hasApiKey,
+                actionLabel = if (hasApiKey) "Saved" else "Add Key",
+                onAction = onOpenSettings,
+            ),
+        )
+        add(
+            SetupStep(
+                title = "Battery Exemption",
+                subtitle = "Set Unrestricted battery so voice and accessibility stay alive",
+                completed = batteryExempted,
+                actionLabel = if (batteryExempted) "Unrestricted" else "Allow",
+                onAction = { InstalledAppsHelper.openBatteryOptimizationSettings(context) },
+            ),
+        )
+        add(
+            SetupStep(
+                title = "Background Pop up & Autostart",
+                subtitle = "Enable Autostart and Display pop up windows while running in the background in App Info",
+                completed = false,
+                actionLabel = "Open",
+                onAction = { InstalledAppsHelper.openOemBackgroundLaunchSettings(context) },
+            ),
+        )
+        add(
+            SetupStep(
+                title = "Installed Apps Discovery",
+                subtitle = "$indexedAppCount launchable apps indexed for voice open commands",
+                completed = indexedAppCount > 0,
+                actionLabel = "Refresh",
+                onAction = {
+                    indexedAppCount = InstalledAppsHelper.queryLaunchableApps(context).size
+                },
+            ),
+        )
+    }
 
     Surface(
         modifier = modifier.fillMaxSize(),

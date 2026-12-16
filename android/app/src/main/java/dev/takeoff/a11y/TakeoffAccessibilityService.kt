@@ -5,13 +5,13 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import dev.takeoff.shared.apps.InstalledApp
 import dev.takeoff.shared.protocol.AgentAction
 import dev.takeoff.shared.protocol.ScrollDirection
 import dev.takeoff.shared.protocol.TrustBoundary
@@ -57,6 +57,8 @@ data class ActionExecutionResult(
     val success: Boolean,
     val message: String,
     val snapshot: UiTreeSnapshot,
+    val matchedPackage: String? = null,
+    val appSuggestions: List<InstalledApp> = emptyList(),
 )
 
 object AgentRuntimeRegistry {
@@ -394,6 +396,9 @@ class TakeoffAccessibilityService : AccessibilityService() {
             TrustVerdict.Allowed -> Unit
         }
 
+        var matchedPkg: String? = null
+        var suggestions: List<InstalledApp> = emptyList()
+
         val (ok, msg, settleDelayMs) = when (action) {
             is AgentAction.Tap -> {
                 val tapped = dispatchTap(action.ref, snapshot)
@@ -433,16 +438,18 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 Triple(homed, if (homed) "Navigated to Home screen" else "Home action failed", 450L)
             }
             is AgentAction.OpenApp -> {
-                val (opened, label) = launchAppByQuery(action.query)
+                val outcome = InstalledAppsHelper.launchByQuery(this@TakeoffAccessibilityService, action.query)
+                matchedPkg = outcome.matchedApp?.packageName
+                suggestions = outcome.suggestions
                 AgentRuntimeRegistry.appendLog(
-                    if (opened) "Opened $label" else "App not found: ${action.query}",
+                    if (outcome.success) "Opened ${outcome.matchedApp?.label ?: action.query}" else outcome.message,
                     "Executor",
                     isLocal = true,
                 )
                 Triple(
-                    opened,
-                    if (opened) "Launched $label" else "No installed launcher app matched '${action.query}'",
-                    650L,
+                    outcome.success,
+                    outcome.message,
+                    if (outcome.success) 650L else 0L,
                 )
             }
             is AgentAction.Wait -> {
@@ -467,7 +474,13 @@ class TakeoffAccessibilityService : AccessibilityService() {
         val settled = captureTreeSnapshot()
         lastSnapshot = settled
         AgentRuntimeRegistry.updateSnapshot(settled)
-        ActionExecutionResult(ok, msg, settled)
+        ActionExecutionResult(
+            success = ok,
+            message = msg,
+            snapshot = settled,
+            matchedPackage = matchedPkg,
+            appSuggestions = suggestions,
+        )
     }
 
     private suspend fun dispatchTap(ref: Int, snapshot: UiTreeSnapshot): Boolean {
@@ -582,37 +595,5 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 }
             }
         } ?: false
-    }
-
-    private fun launchAppByQuery(rawQuery: String): Pair<Boolean, String> {
-        val query = rawQuery.trim().lowercase()
-        if (query.isEmpty()) return false to rawQuery
-
-        val pm = packageManager
-        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val candidates = pm.queryIntentActivities(launcherIntent, 0)
-        if (candidates.isEmpty()) return false to rawQuery
-
-        val ranked = candidates.mapNotNull { info ->
-            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-            val label = info.loadLabel(pm).toString()
-            val labelLow = label.lowercase()
-            val pkgLow = pkg.lowercase()
-            val score = when {
-                labelLow == query || pkgLow == query -> 100
-                labelLow.startsWith(query) -> 80
-                labelLow.contains(query) -> 60
-                pkgLow.contains(query) -> 40
-                else -> 0
-            }
-            if (score > 0) Triple(score, pkg, label.ifEmpty { pkg }) else null
-        }.maxByOrNull { it.first } ?: return false to rawQuery
-
-        val launch = pm.getLaunchIntentForPackage(ranked.second) ?: return false to ranked.third
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        return runCatching {
-            startActivity(launch)
-            true to ranked.third
-        }.getOrDefault(false to ranked.third)
     }
 }

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import dev.takeoff.a11y.AgentRuntimeRegistry
 import dev.takeoff.a11y.ChatRole
+import dev.takeoff.a11y.InstalledAppsHelper
 import dev.takeoff.audio.VoicePipeline
 import dev.takeoff.brain.GeminiLiveCallbacks
 import dev.takeoff.brain.GeminiLiveClient
@@ -14,6 +15,7 @@ import dev.takeoff.data.TakeoffPreferences
 import dev.takeoff.service.TakeoffAgentService
 import dev.takeoff.shared.agent.StuckLoopDetector
 import dev.takeoff.shared.agent.UndoStack
+import dev.takeoff.shared.apps.AppMatcher
 import dev.takeoff.shared.protocol.AgentAction
 import dev.takeoff.shared.protocol.ScrollDirection
 import dev.takeoff.shared.protocol.TrustBoundary
@@ -24,6 +26,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 class TakeoffAgentController(
@@ -124,8 +127,12 @@ class TakeoffAgentController(
             TakeoffAgentService.start(appContext)
         }
 
+        val installedAppNames = InstalledAppsHelper.queryLaunchableApps(appContext)
+            .map { it.label }
+            .distinct()
+
         liveClient.connect(
-            object : GeminiLiveCallbacks {
+            callbacks = object : GeminiLiveCallbacks {
                 override fun onSetupComplete() {
                     scope.launch {
                         AgentRuntimeRegistry.setStatusText(if (withVoice) "Listening" else "Thinking")
@@ -200,6 +207,7 @@ class TakeoffAgentController(
                     }
                 }
             },
+            installedAppNames = installedAppNames,
         )
     }
 
@@ -216,6 +224,33 @@ class TakeoffAgentController(
 
         val args = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
         AgentRuntimeRegistry.setStatusText("Action: $name")
+
+        if (name == "list_installed_apps") {
+            val filter = args.optString("filter", "").trim()
+            val allApps = InstalledAppsHelper.queryLaunchableApps(appContext)
+            val matched = AppMatcher.filter(filter, allApps, limit = 80)
+            val appsJson = JSONArray().apply {
+                for (app in matched) {
+                    put(
+                        JSONObject()
+                            .put("label", app.label)
+                            .put("package_name", app.packageName),
+                    )
+                }
+            }
+            AgentRuntimeRegistry.appendLog(
+                if (filter.isEmpty()) "Listed ${matched.size} installed apps" else "Filtered apps for '$filter' (${matched.size})",
+                "Apps",
+                isLocal = true,
+            )
+            val output = JSONObject()
+                .put("ok", true)
+                .put("count", matched.size)
+                .put("total_installed", allApps.size)
+                .put("apps", appsJson)
+            liveClient.sendToolResponse(callId, name, output)
+            return
+        }
 
         if (name == "read_ui_tree") {
             val snapshot = service.readTreeForAgent()
@@ -274,6 +309,22 @@ class TakeoffAgentController(
             .put("message", result.message)
             .put("stuck_loop_detected", stuck)
             .put("ui_tree", result.snapshot.toUntrustedPromptBlock(limit = 30))
+
+        if (!result.matchedPackage.isNullOrEmpty()) {
+            output.put("launched_package", result.matchedPackage)
+        }
+        if (result.appSuggestions.isNotEmpty()) {
+            val suggestionsArray = JSONArray().apply {
+                for (app in result.appSuggestions) {
+                    put(
+                        JSONObject()
+                            .put("label", app.label)
+                            .put("package_name", app.packageName),
+                    )
+                }
+            }
+            output.put("suggestions", suggestionsArray)
+        }
 
         liveClient.sendToolResponse(callId, name, output)
 

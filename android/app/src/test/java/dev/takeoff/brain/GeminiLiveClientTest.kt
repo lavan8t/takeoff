@@ -12,13 +12,18 @@ class GeminiLiveClientTest {
     @Test
     fun setupFrameDeclaresAllToolsEnglishHintsAndAudioModality() {
         val client = GeminiLiveClient(apiKeyProvider = { "test-key" })
-        val root = JSONObject(client.buildSetupFrame())
+        val root = JSONObject(client.buildSetupFrame(installedAppNames = listOf("Settings", "WhatsApp", "X")))
         val setup = root.getJSONObject("setup")
 
         assertEquals(GeminiLiveClient.MODEL_ID, setup.getString("model"))
         val modalities = setup.getJSONObject("generationConfig").getJSONArray("responseModalities")
         assertEquals("AUDIO", modalities.getString(0))
         assertTrue(setup.has("systemInstruction"))
+        val sysText = setup.getJSONObject("systemInstruction")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+        assertTrue(sysText.contains("WhatsApp"))
         assertTrue(setup.has("outputAudioTranscription"))
 
         val langCodes = setup.getJSONObject("inputAudioTranscription").getJSONArray("languageCodes")
@@ -26,7 +31,22 @@ class GeminiLiveClientTest {
 
         val declarations = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }.toSet()
-        assertTrue(names.containsAll(setOf("read_ui_tree", "tap", "set_text", "scroll", "back", "home", "open_app", "wait_ms", "done")))
+        assertTrue(
+            names.containsAll(
+                setOf(
+                    "read_ui_tree",
+                    "tap",
+                    "set_text",
+                    "scroll",
+                    "back",
+                    "home",
+                    "open_app",
+                    "list_installed_apps",
+                    "wait_ms",
+                    "done",
+                ),
+            ),
+        )
     }
 
     @Test

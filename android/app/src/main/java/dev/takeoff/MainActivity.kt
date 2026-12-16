@@ -14,10 +14,12 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.ui.NavDisplay
 import dev.takeoff.a11y.AgentRuntimeRegistry
+import dev.takeoff.a11y.InstalledAppsHelper
 import dev.takeoff.ui.screens.HomeScreen
 import dev.takeoff.ui.screens.SettingsScreen
 import dev.takeoff.ui.screens.SetupScreen
@@ -31,7 +33,10 @@ sealed interface TakeoffRoute {
 
 class MainActivity : ComponentActivity() {
     private var micGranted by mutableStateOf(false)
+    private var notificationsGranted by mutableStateOf(true)
     private var pendingVoiceStart = false
+    private var micPromptAttempted = false
+    private var notificationPromptAttempted = false
 
     private val takeoffApp: TakeoffApplication
         get() = application as TakeoffApplication
@@ -40,6 +45,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         micGranted = granted
+        micPromptAttempted = true
         if (granted && pendingVoiceStart) {
             pendingVoiceStart = false
             requestNotificationPermissionIfNeeded()
@@ -51,12 +57,15 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { _ -> }
+    ) { granted ->
+        notificationsGranted = granted
+        notificationPromptAttempted = true
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        refreshMicPermission()
+        refreshPermissions()
 
         val prefs = takeoffApp.preferences
         val controller = takeoffApp.agentController
@@ -105,8 +114,10 @@ class MainActivity : ComponentActivity() {
                                 SetupScreen(
                                     serviceConnected = serviceConnected,
                                     micGranted = micGranted,
+                                    notificationsGranted = notificationsGranted,
                                     hasApiKey = apiKey.isNotBlank(),
-                                    onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                                    onRequestMic = { requestMicPermissionFromSetup() },
+                                    onRequestNotifications = { requestNotificationsFromSetup() },
                                     onOpenSettings = { backStack.add(TakeoffRoute.Settings) },
                                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 )
@@ -133,14 +144,47 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshMicPermission()
+        refreshPermissions()
     }
 
-    private fun refreshMicPermission() {
+    private fun refreshPermissions() {
         micGranted = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
+        notificationsGranted = InstalledAppsHelper.hasNotificationPermission(this)
+    }
+
+    private fun requestMicPermissionFromSetup() {
+        if (micGranted) {
+            InstalledAppsHelper.openAppDetailsSettings(this)
+            return
+        }
+        val canShowRationale = ActivityCompat.shouldShowRequestPermissionRationale(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        )
+        if (micPromptAttempted && !canShowRationale) {
+            InstalledAppsHelper.openAppDetailsSettings(this)
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun requestNotificationsFromSetup() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || notificationsGranted) {
+            InstalledAppsHelper.openAppNotificationSettings(this)
+            return
+        }
+        val canShowRationale = ActivityCompat.shouldShowRequestPermissionRationale(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        )
+        if (notificationPromptAttempted && !canShowRationale) {
+            InstalledAppsHelper.openAppNotificationSettings(this)
+        } else {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
