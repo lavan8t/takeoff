@@ -1,0 +1,35 @@
+buildscript {
+    ext {
+        buildToolsVersion = findProperty('android.buildToolsVersion') ?: '36.0.0'
+        minSdkVersion = Integer.parseInt(findProperty('android.minSdkVersion') ?: '30')
+        compileSdkVersion = Integer.parseInt(findProperty('android.compileSdkVersion') ?: '37')
+        targetSdkVersion = Integer.parseInt(findProperty('android.targetSdkVersion') ?: '36')
+        kotlinVersion = findProperty('android.kotlinVersion') ?: '2.4.21'
+    }
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath('com.android.tools.build:gradle:9.4.1')
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:${kotlinVersion}")
+        classpath("org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:${kotlinVersion}")
+        classpath("org.jetbrains.kotlin:kotlin-serialization:${kotlinVersion}")
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+tasks.register('verifyUi', Exec) {
+    group = 'verification'
+    description = 'Runs debug Kotlin compile, unit tests, and mechanical UI rules check.'
+    dependsOn ':app:compileDebugKotlin', ':app:testDebugUnitTest'
+    outputs.upToDateWhen { false }
+    workingDir = rootProject.projectDir.parentFile
+    commandLine 'bash', './.github/scripts/check_ui_rules.sh', '--working'
+}

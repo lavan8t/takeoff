@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <issue id="TrustAllX509TrustManager" severity="error" />
+    <issue id="BadHostnameVerifier" severity="error" />
+    <issue id="AllowAllHostnameVerifier" severity="error" />
+    <issue id="WebViewClientOnReceivedSslError" severity="error" />
+    <issue id="JavascriptInterface" severity="error" />
+    <issue id="ExportedService" severity="error" />
+    <issue id="ExportedReceiver" severity="error" />
+    <issue id="UnsafeImplicitIntentLaunch" severity="error" />
+    <issue id="PackageManagerGetSignatures" severity="error" />
+    <issue id="HardwareIds" severity="error" />
+    <issue id="StopShip" severity="error" />
+    <issue id="RestrictedApi">
+        <ignore path="src/main/java/dev/talon/ui/theme/Monet.kt" />
+    </issue>
+</lint>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Talon</string>
+    <string name="accessibility_service_label">Talon Computer Use Agent</string>
+    <string name="accessibility_service_description">Reads on-screen UI structure and dispatches user-confirmed gestures.</string>
+</resources>
