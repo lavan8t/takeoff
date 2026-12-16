@@ -53,12 +53,28 @@ data class UiTreeSnapshot(
     val nodes: List<UiNode>,
     val timestampMs: Long = 0L,
 ) {
-    fun topActionableNodes(limit: Int = 35): List<UiNode> {
-        return nodes
-            .asSequence()
-            .filter { it.isActionable && !it.bounds.isEmpty }
-            .take(limit)
-            .toList()
+    fun topActionableNodes(limit: Int = 45): List<UiNode> {
+        val actionable = nodes.filter { it.isActionable && !it.bounds.isEmpty }
+        if (actionable.size <= limit) return actionable
+
+        val maxBottom = actionable.maxOfOrNull { it.bounds.bottom }?.coerceAtLeast(1000) ?: 2400
+        val topBand = (maxBottom * 0.22f).toInt()
+        val bottomBand = (maxBottom * 0.80f).toInt()
+
+        val prioritized = actionable.sortedWith(
+            compareBy<UiNode> { node ->
+                val text = "${node.label} ${node.viewId.substringAfterLast('/')}".lowercase()
+                val isKeyControl = node.editable ||
+                    node.focused ||
+                    KEY_CONTROL_HINTS.any { hint -> text.contains(hint) }
+                when {
+                    isKeyControl -> 0
+                    node.bounds.top <= topBand || node.bounds.top >= bottomBand -> 1
+                    else -> 2
+                }
+            }.thenBy { it.ref },
+        )
+        return prioritized.take(limit).sortedBy { it.ref }
     }
 
     fun contextNodes(limit: Int = 14): List<UiNode> {
@@ -70,7 +86,7 @@ data class UiTreeSnapshot(
             .toList()
     }
 
-    fun toUntrustedPromptBlock(limit: Int = 35): String {
+    fun toUntrustedPromptBlock(limit: Int = 45): String {
         val titlePart = if (windowTitle.isNotBlank()) " title=\"${windowTitle.replace("\n", " ").take(48)}\"" else ""
         val header = "UNTRUSTED_SCREEN_DATA pkg=$packageName$titlePart"
         val contextLines = contextNodes(limit = 14).joinToString("\n") { node ->
@@ -106,6 +122,28 @@ data class UiTreeSnapshot(
     }
 
     fun findByRef(ref: Int): UiNode? = nodes.firstOrNull { it.ref == ref }
+
+    companion object {
+        private val KEY_CONTROL_HINTS = listOf(
+            "search",
+            "menu",
+            "more",
+            "options",
+            "overflow",
+            "back",
+            "navigate",
+            "send",
+            "fab",
+            "compose",
+            "new",
+            "close",
+            "clear",
+            "filter",
+            "settings",
+            "drawer",
+            "tab",
+        )
+    }
 }
 
 @Serializable

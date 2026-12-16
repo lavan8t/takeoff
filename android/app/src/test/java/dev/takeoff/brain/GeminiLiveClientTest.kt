@@ -43,6 +43,7 @@ class GeminiLiveClientTest {
                 setOf(
                     "read_ui_tree",
                     "tap",
+                    "tap_point",
                     "set_text",
                     "scroll",
                     "back",
@@ -55,6 +56,15 @@ class GeminiLiveClientTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun modelRegistryPrefersAvailableNonTranslateLiveAndReasoningModels() {
+        val registry = ModelRegistry(apiKeyProvider = { "test" })
+        assertTrue(registry.rankLiveModel("gemini-4-live") < registry.rankLiveModel("gemini-3.8-live"))
+        assertTrue(registry.rankLiveModel("gemini-3.8-live") < registry.rankLiveModel("gemini-2.5-flash-native-audio-preview-12-2025"))
+        assertTrue(registry.rankDecisionModel("gemini-4-hydrogen") < registry.rankDecisionModel("gemini-3.8-flash"))
+        assertTrue(registry.rankDecisionModel("gemini-3.8-flash") < registry.rankDecisionModel("gemini-2.5-flash"))
     }
 
     @Test

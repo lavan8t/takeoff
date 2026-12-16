@@ -33,6 +33,15 @@ class TakeoffPreferences(context: Context) {
     private val _usePureBlack = MutableStateFlow(prefs.getBoolean(KEY_PURE_BLACK, false))
     val usePureBlack: StateFlow<Boolean> = _usePureBlack.asStateFlow()
 
+    private val _preferredLiveModel = MutableStateFlow(prefs.getString(KEY_LIVE_MODEL, "").orEmpty())
+    val preferredLiveModel: StateFlow<String> = _preferredLiveModel.asStateFlow()
+
+    private val _preferredDecisionsModel = MutableStateFlow(prefs.getString(KEY_DECISIONS_MODEL, "").orEmpty())
+    val preferredDecisionsModel: StateFlow<String> = _preferredDecisionsModel.asStateFlow()
+
+    private val _screenStreamEnabled = MutableStateFlow(prefs.getBoolean(KEY_SCREEN_STREAM, true))
+    val screenStreamEnabled: StateFlow<Boolean> = _screenStreamEnabled.asStateFlow()
+
     fun currentApiKey(): String = _apiKey.value
 
     fun setApiKey(rawKey: String) {
@@ -76,6 +85,23 @@ class TakeoffPreferences(context: Context) {
     fun setUsePureBlack(enabled: Boolean) {
         _usePureBlack.value = enabled
         prefs.edit().putBoolean(KEY_PURE_BLACK, enabled).apply()
+    }
+
+    fun setPreferredLiveModel(model: String) {
+        val cleaned = model.trim()
+        _preferredLiveModel.value = cleaned
+        prefs.edit().putString(KEY_LIVE_MODEL, cleaned).apply()
+    }
+
+    fun setPreferredDecisionsModel(model: String) {
+        val cleaned = model.trim()
+        _preferredDecisionsModel.value = cleaned
+        prefs.edit().putString(KEY_DECISIONS_MODEL, cleaned).apply()
+    }
+
+    fun setScreenStreamEnabled(enabled: Boolean) {
+        _screenStreamEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_SCREEN_STREAM, enabled).apply()
     }
 
     private fun loadApiKey(): String {
@@ -146,5 +172,8 @@ class TakeoffPreferences(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ACCENT_PRESET = "accent_preset"
         private const val KEY_PURE_BLACK = "use_pure_black"
+        private const val KEY_LIVE_MODEL = "preferred_live_model"
+        private const val KEY_DECISIONS_MODEL = "preferred_decisions_model"
+        private const val KEY_SCREEN_STREAM = "screen_stream_enabled"
     }
 }

@@ -64,6 +64,12 @@ class TrustBoundaryTest {
         assertIs<TrustVerdict.RequiresMicConfirmation>(
             TrustBoundary.evaluate(AgentAction.Tap(1), idOnlySnap, micConfirmed = false),
         )
+        assertIs<TrustVerdict.RequiresMicConfirmation>(
+            TrustBoundary.evaluate(AgentAction.TapPoint(900, 900, "Send message"), idOnlySnap, micConfirmed = false),
+        )
+        assertIs<TrustVerdict.Allowed>(
+            TrustBoundary.evaluate(AgentAction.TapPoint(900, 100, "Search icon"), idOnlySnap, micConfirmed = false),
+        )
     }
 
     @Test

@@ -5,12 +5,17 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.io.ByteArrayOutputStream
 import dev.takeoff.data.ChatHistoryStore
 import dev.takeoff.data.ChatSessionRecord
 import dev.takeoff.shared.apps.InstalledApp
@@ -63,6 +68,7 @@ data class ActionExecutionResult(
     val snapshot: UiTreeSnapshot,
     val matchedPackage: String? = null,
     val appSuggestions: List<InstalledApp> = emptyList(),
+    val contentChanged: Boolean = true,
 )
 
 object AgentRuntimeRegistry {
@@ -106,6 +112,9 @@ object AgentRuntimeRegistry {
     val liveModelTranscript: StateFlow<String> = _liveModelTranscript.asStateFlow()
 
     @Volatile
+    var latestScreenshotBase64: String? = null
+
+    @Volatile
     var activeService: TakeoffAccessibilityService? = null
 
     @Volatile
@@ -126,6 +135,7 @@ object AgentRuntimeRegistry {
             finalizeTranscript()
             _liveUserTranscript.value = ""
             _liveModelTranscript.value = ""
+            latestScreenshotBase64 = null
             if (_lastError.value == null) {
                 _statusText.value = "Idle"
             }
@@ -339,9 +349,12 @@ object AgentRuntimeRegistry {
 class TakeoffAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var debounceJob: Job? = null
+    private var screenStreamJob: Job? = null
     private val nodeRefMap = mutableMapOf<Int, AccessibilityNodeInfo>()
     private var lastSnapshot: UiTreeSnapshot? = null
     private var overlayController: TakeoffOverlayController? = null
+    private var lastScreenshotAtMs: Long = 0L
+    private var lastStreamFrameHash: Int = 0
 
     @Volatile
     private var pendingSettleSignal: CompletableDeferred<String>? = null
@@ -414,12 +427,104 @@ class TakeoffAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        stopScreenStream()
         overlayController?.hide()
         overlayController = null
         AgentRuntimeRegistry.onServiceStateChanged(false, null)
         serviceScope.cancel()
         nodeRefMap.clear()
         super.onDestroy()
+    }
+
+    fun startScreenStream(intervalMs: Long = 1000L, onFrameBase64: (String) -> Unit) {
+        stopScreenStream()
+        lastStreamFrameHash = 0
+        screenStreamJob = serviceScope.launch {
+            while (AgentRuntimeRegistry.agentActive.value) {
+                val snap = lastSnapshot ?: captureTreeSnapshot()
+                if (snap.packageName.isNotEmpty() && snap.packageName != packageName) {
+                    val b64 = captureScreenJpegBase64()
+                    if (!b64.isNullOrEmpty()) {
+                        AgentRuntimeRegistry.latestScreenshotBase64 = b64
+                        val h = b64.hashCode()
+                        if (h != lastStreamFrameHash) {
+                            lastStreamFrameHash = h
+                            onFrameBase64(b64)
+                        }
+                    }
+                }
+                delay(intervalMs.coerceAtLeast(500L))
+            }
+        }
+    }
+
+    fun stopScreenStream() {
+        screenStreamJob?.cancel()
+        screenStreamJob = null
+        lastStreamFrameHash = 0
+    }
+
+    suspend fun captureScreenJpegBase64(): String? = withContext(Dispatchers.Main.immediate) {
+        val elapsedSinceLast = SystemClock.elapsedRealtime() - lastScreenshotAtMs
+        if (elapsedSinceLast < 360L && !AgentRuntimeRegistry.latestScreenshotBase64.isNullOrEmpty()) {
+            return@withContext AgentRuntimeRegistry.latestScreenshotBase64
+        }
+
+        val rawBitmap = withTimeoutOrNull(1200L) {
+            suspendCancellableCoroutine<Bitmap?> { cont ->
+                runCatching {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val buffer = screenshot.hardwareBuffer
+                                val copied = runCatching {
+                                    val hw = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                    val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                    hw?.recycle()
+                                    soft
+                                }.getOrNull()
+                                runCatching { buffer.close() }
+                                if (cont.isActive) cont.resume(copied) else copied?.recycle()
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        },
+                    )
+                }.onFailure {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        } ?: return@withContext AgentRuntimeRegistry.latestScreenshotBase64
+
+        lastScreenshotAtMs = SystemClock.elapsedRealtime()
+        val encoded = withContext(Dispatchers.Default) {
+            runCatching {
+                val targetW = 540
+                val scaled = if (rawBitmap.width > targetW && rawBitmap.height > 0) {
+                    val targetH = ((rawBitmap.height.toFloat() / rawBitmap.width.toFloat()) * targetW)
+                        .toInt()
+                        .coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true)
+                } else {
+                    rawBitmap
+                }
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 62, out)
+                if (scaled !== rawBitmap) {
+                    scaled.recycle()
+                }
+                rawBitmap.recycle()
+                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            }.getOrNull()
+        }
+        if (!encoded.isNullOrEmpty()) {
+            AgentRuntimeRegistry.latestScreenshotBase64 = encoded
+        }
+        encoded
     }
 
     suspend fun readTreeForAgent(): UiTreeSnapshot = withContext(Dispatchers.Main.immediate) {
@@ -581,6 +686,37 @@ class TakeoffAccessibilityService : AccessibilityService() {
             TrustVerdict.Allowed -> Unit
         }
 
+        val beforeSignature = snapshot.signatureHash()
+        val beforeLabels = snapshot.nodes.map { it.label }
+
+        if (action is AgentAction.TapPoint) {
+            val dm = resources.displayMetrics
+            val px = ((action.xNorm.coerceIn(0, 1000) / 1000f) * dm.widthPixels).toInt()
+            val py = ((action.yNorm.coerceIn(0, 1000) / 1000f) * dm.heightPixels).toInt()
+            val hitNode = snapshot.nodes.lastOrNull { node ->
+                node.clickable &&
+                    px in node.bounds.left..node.bounds.right &&
+                    py in node.bounds.top..node.bounds.bottom
+            }
+            if (hitNode != null) {
+                when (val hitVerdict = TrustBoundary.evaluate(AgentAction.Tap(hitNode.ref), snapshot, micConfirmed)) {
+                    is TrustVerdict.Blocked -> {
+                        AgentRuntimeRegistry.appendLog(hitVerdict.reason, "TrustBoundary", isLocal = true)
+                        return@withContext ActionExecutionResult(false, hitVerdict.reason, snapshot)
+                    }
+                    is TrustVerdict.RequiresMicConfirmation -> {
+                        AgentRuntimeRegistry.appendLog(hitVerdict.reason, "TrustBoundary", isLocal = true)
+                        return@withContext ActionExecutionResult(
+                            success = false,
+                            message = "${hitVerdict.reason}. Ask the user aloud for explicit confirmation before calling tap with confirmed=true.",
+                            snapshot = snapshot,
+                        )
+                    }
+                    TrustVerdict.Allowed -> Unit
+                }
+            }
+        }
+
         var matchedPkg: String? = null
         var suggestions: List<InstalledApp> = emptyList()
 
@@ -593,6 +729,18 @@ class TakeoffAccessibilityService : AccessibilityService() {
                     tapped,
                     if (tapped) "Tapped [$targetLabel]" else "Failed to tap [$targetLabel]",
                     220L,
+                )
+            }
+            is AgentAction.TapPoint -> {
+                val dm = resources.displayMetrics
+                val px = (action.xNorm.coerceIn(0, 1000) / 1000f) * dm.widthPixels
+                val py = (action.yNorm.coerceIn(0, 1000) / 1000f) * dm.heightPixels
+                val tapped = dispatchTapCoordinate(px, py, action.label)
+                val desc = action.label.ifEmpty { "(${action.xNorm}, ${action.yNorm})" }
+                Triple(
+                    tapped,
+                    if (tapped) "Tapped [$desc]" else "Failed to tap [$desc]",
+                    240L,
                 )
             }
             is AgentAction.SetText -> {
@@ -662,12 +810,15 @@ class TakeoffAccessibilityService : AccessibilityService() {
         val settled = captureTreeSnapshot()
         lastSnapshot = settled
         AgentRuntimeRegistry.updateSnapshot(settled)
+        val changed = settled.signatureHash() != beforeSignature ||
+            settled.nodes.map { it.label } != beforeLabels
         ActionExecutionResult(
             success = ok,
             message = msg,
             snapshot = settled,
             matchedPackage = matchedPkg,
             appSuggestions = suggestions,
+            contentChanged = changed,
         )
     }
 
@@ -708,6 +859,22 @@ class TakeoffAccessibilityService : AccessibilityService() {
             isLocal = true,
         )
         return finalOk
+    }
+
+    private suspend fun dispatchTapCoordinate(px: Float, py: Float, label: String): Boolean {
+        val path = Path().apply {
+            moveTo(px, py)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val ok = runGestureWithOverlayPassthrough(800L, gesture)
+        val tag = label.ifEmpty { "${px.toInt()},${py.toInt()}" }
+        AgentRuntimeRegistry.appendLog(
+            if (ok) "Tap point [$tag]" else "Tap point failed [$tag]",
+            "Executor",
+            isLocal = true,
+        )
+        return ok
     }
 
     private suspend fun executeTextLadder(ref: Int, text: String, snapshot: UiTreeSnapshot): Boolean {

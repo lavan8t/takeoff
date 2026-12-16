@@ -19,6 +19,10 @@ sealed interface AgentAction {
     data class Tap(val ref: Int) : AgentAction
 
     @Serializable
+    @SerialName("tap_point")
+    data class TapPoint(val xNorm: Int, val yNorm: Int, val label: String = "") : AgentAction
+
+    @Serializable
     @SerialName("set_text")
     data class SetText(val ref: Int, val text: String) : AgentAction
 
@@ -133,12 +137,24 @@ object TrustBoundary {
                 )
             }
         }
+        if (action is AgentAction.TapPoint) {
+            val tokens = action.label.lowercase()
+                .split(Regex("[^a-z0-9]+"))
+                .filter { it.isNotEmpty() }
+            val matched = tokens.firstOrNull { it in IRREVERSIBLE_KEYWORDS }
+            if (matched != null && !micConfirmed) {
+                return TrustVerdict.RequiresMicConfirmation(
+                    "Irreversible action \"$matched\" on \"${action.label}\" requires explicit voice confirmation"
+                )
+            }
+        }
         return TrustVerdict.Allowed
     }
 
     fun inverseOf(action: AgentAction, previousText: String = ""): AgentAction? {
         return when (action) {
             is AgentAction.Tap,
+            is AgentAction.TapPoint,
             is AgentAction.OpenApp -> AgentAction.Back
             is AgentAction.SetText -> AgentAction.SetText(action.ref, previousText)
             is AgentAction.Scroll -> when (action.direction) {

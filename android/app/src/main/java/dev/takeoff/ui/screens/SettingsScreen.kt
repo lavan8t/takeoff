@@ -2,6 +2,7 @@ package dev.takeoff.ui.screens
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -43,11 +46,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
+import dev.takeoff.brain.DiscoveredModels
 import dev.takeoff.ui.components.FilterButtonGroup
 import dev.takeoff.ui.components.HapticTier
 import dev.takeoff.ui.components.LocalTakeoffHaptics
 import dev.takeoff.ui.components.TakeoffAppBarTitle
 import dev.takeoff.ui.components.TakeoffBackButton
+import dev.takeoff.ui.components.TakeoffDropdownMenu
+import dev.takeoff.ui.components.TakeoffMenuItem
 import dev.takeoff.ui.components.rememberTactileInteractionSource
 import dev.takeoff.ui.icons.Symbols
 import dev.takeoff.ui.theme.AccentPreset
@@ -66,6 +72,14 @@ fun SettingsScreen(
     onPureBlackChange: (Boolean) -> Unit,
     apiKey: String,
     onApiKeyChange: (String) -> Unit,
+    preferredLiveModel: String,
+    onPreferredLiveModelChange: (String) -> Unit,
+    preferredDecisionsModel: String,
+    onPreferredDecisionsModelChange: (String) -> Unit,
+    screenStreamEnabled: Boolean,
+    onScreenStreamEnabledChange: (Boolean) -> Unit,
+    discoveredModels: DiscoveredModels,
+    onRefreshModels: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -75,6 +89,14 @@ fun SettingsScreen(
     val focusManager = LocalFocusManager.current
     val haptics = LocalTakeoffHaptics.current
     var showKey by remember { mutableStateOf(false) }
+    var liveMenuExpanded by remember { mutableStateOf(false) }
+    var decisionsMenuExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(apiKey) {
+        if (apiKey.isNotBlank() && discoveredModels.liveModels.isEmpty() && discoveredModels.decisionModels.isEmpty()) {
+            onRefreshModels()
+        }
+    }
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -282,6 +304,216 @@ fun SettingsScreen(
                                 }
                             },
                         )
+                    }
+                }
+            }
+
+            item(key = "screen_stream") {
+                Spacer(modifier = Modifier.height(Dimens.space12))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = getGroupedItemShape(0, 3),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(Dimens.space16),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Continuous screen stream",
+                                style = LocalTakeoffTextStyles.current.listTitle,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Streams live Accessibility frames to Gemini Live and Decisions verification",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = screenStreamEnabled,
+                            onCheckedChange = {
+                                haptics.standard()
+                                onScreenStreamEnabledChange(it)
+                            },
+                        )
+                    }
+                }
+            }
+
+            item(key = "live_model") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = getGroupedItemShape(1, 3),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(Dimens.space16),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Live voice model",
+                                style = LocalTakeoffTextStyles.current.listTitle,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            val liveDisplay = preferredLiveModel.ifBlank {
+                                discoveredModels.liveModels.firstOrNull()?.shortName?.let { "Auto ($it)" }
+                                    ?: "Auto (best available)"
+                            }
+                            Text(
+                                text = liveDisplay,
+                                style = LocalTakeoffTextStyles.current.mono,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Box {
+                            val livePickInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                            FilledTonalButton(
+                                onClick = {
+                                    if (discoveredModels.liveModels.isEmpty() && apiKey.isNotBlank()) {
+                                        onRefreshModels()
+                                    }
+                                    liveMenuExpanded = true
+                                },
+                                shapes = ButtonDefaults.shapes(),
+                                interactionSource = livePickInteraction,
+                            ) {
+                                Text("Select")
+                            }
+                            TakeoffDropdownMenu(
+                                expanded = liveMenuExpanded,
+                                onDismissRequest = { liveMenuExpanded = false },
+                            ) {
+                                TakeoffMenuItem(
+                                    text = "Auto (best available)",
+                                    selected = preferredLiveModel.isBlank(),
+                                    onClick = {
+                                        liveMenuExpanded = false
+                                        onPreferredLiveModelChange("")
+                                    },
+                                )
+                                discoveredModels.liveModels.take(12).forEach { model ->
+                                    TakeoffMenuItem(
+                                        text = model.shortName,
+                                        selected = preferredLiveModel == model.id || preferredLiveModel == model.shortName,
+                                        onClick = {
+                                            liveMenuExpanded = false
+                                            onPreferredLiveModelChange(model.id)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "decisions_model") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = getGroupedItemShape(2, 3),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(Dimens.space16),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Decisions & verification model",
+                                    style = LocalTakeoffTextStyles.current.listTitle,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                val decDisplay = preferredDecisionsModel.ifBlank {
+                                    discoveredModels.decisionModels.firstOrNull()?.shortName?.let { "Auto ($it)" }
+                                        ?: "Auto (best available)"
+                                }
+                                Text(
+                                    text = decDisplay,
+                                    style = LocalTakeoffTextStyles.current.mono,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Box {
+                                val decPickInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (discoveredModels.decisionModels.isEmpty() && apiKey.isNotBlank()) {
+                                            onRefreshModels()
+                                        }
+                                        decisionsMenuExpanded = true
+                                    },
+                                    shapes = ButtonDefaults.shapes(),
+                                    interactionSource = decPickInteraction,
+                                ) {
+                                    Text("Select")
+                                }
+                                TakeoffDropdownMenu(
+                                    expanded = decisionsMenuExpanded,
+                                    onDismissRequest = { decisionsMenuExpanded = false },
+                                ) {
+                                    TakeoffMenuItem(
+                                        text = "Auto (best available)",
+                                        selected = preferredDecisionsModel.isBlank(),
+                                        onClick = {
+                                            decisionsMenuExpanded = false
+                                            onPreferredDecisionsModelChange("")
+                                        },
+                                    )
+                                    discoveredModels.decisionModels.take(15).forEach { model ->
+                                        TakeoffMenuItem(
+                                            text = model.shortName,
+                                            selected = preferredDecisionsModel == model.shortName || preferredDecisionsModel == model.id,
+                                            onClick = {
+                                                decisionsMenuExpanded = false
+                                                onPreferredDecisionsModelChange(model.shortName)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(Dimens.space10))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val summary = discoveredModels.lastError ?: run {
+                                val l = discoveredModels.liveModels.size
+                                val d = discoveredModels.decisionModels.size
+                                if (l == 0 && d == 0) {
+                                    "Tap Refresh to inspect models available on your API key"
+                                } else {
+                                    "$l Live models and $d Decisions models available on key"
+                                }
+                            }
+                            Text(
+                                text = summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(Dimens.space8))
+                            val refreshInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                            FilledTonalButton(
+                                onClick = onRefreshModels,
+                                shapes = ButtonDefaults.shapes(),
+                                interactionSource = refreshInteraction,
+                            ) {
+                                Text("Refresh")
+                            }
+                        }
                     }
                 }
             }
