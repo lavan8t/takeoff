@@ -1,6 +1,9 @@
 package dev.takeoff.ui.screens
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,10 +27,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.takeoff.ui.components.HapticTier
 import dev.takeoff.ui.components.TakeoffAppBarTitle
 import dev.takeoff.ui.components.TakeoffBackButton
@@ -45,17 +56,36 @@ private data class SetupStep(
     val onAction: () -> Unit,
 )
 
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+}
+
 @Composable
 fun SetupScreen(
     serviceConnected: Boolean,
     micGranted: Boolean,
+    hasApiKey: Boolean,
     onRequestMic: () -> Unit,
+    onOpenSettings: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var batteryExempted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryExempted = isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val steps = listOf(
         SetupStep(
@@ -75,12 +105,22 @@ fun SetupScreen(
             onAction = onRequestMic,
         ),
         SetupStep(
-            title = "HyperOS Battery Exemption",
+            title = "Gemini API Key",
+            subtitle = "Stored on device using Android Keystore encryption",
+            completed = hasApiKey,
+            actionLabel = if (hasApiKey) "Saved" else "Add Key",
+            onAction = onOpenSettings,
+        ),
+        SetupStep(
+            title = "Battery Exemption",
             subtitle = "Set Unrestricted battery and Autostart so background service stays alive",
-            completed = false,
-            actionLabel = "Open",
+            completed = batteryExempted,
+            actionLabel = if (batteryExempted) "Unrestricted" else "Open",
             onAction = {
-                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                }
+                context.startActivity(details)
             },
         ),
     )

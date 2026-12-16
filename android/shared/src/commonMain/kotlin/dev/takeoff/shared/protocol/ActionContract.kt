@@ -31,6 +31,14 @@ sealed interface AgentAction {
     data object Back : AgentAction
 
     @Serializable
+    @SerialName("home")
+    data object Home : AgentAction
+
+    @Serializable
+    @SerialName("open_app")
+    data class OpenApp(val query: String) : AgentAction
+
+    @Serializable
     @SerialName("wait")
     data class Wait(val durationMs: Long = 200L) : AgentAction
 
@@ -102,7 +110,11 @@ object TrustBoundary {
         snapshot: UiTreeSnapshot,
         micConfirmed: Boolean,
     ): TrustVerdict {
-        if (snapshot.packageName in BLOCKED_SYSTEM_PACKAGES) {
+        val isEscapeOrReport = action is AgentAction.Back ||
+            action is AgentAction.Home ||
+            action is AgentAction.Done ||
+            action is AgentAction.Ask
+        if (snapshot.packageName in BLOCKED_SYSTEM_PACKAGES && !isEscapeOrReport) {
             return TrustVerdict.Blocked("System security or permission package ${snapshot.packageName} requires manual user control")
         }
 
@@ -124,7 +136,8 @@ object TrustBoundary {
 
     fun inverseOf(action: AgentAction, previousText: String = ""): AgentAction? {
         return when (action) {
-            is AgentAction.Tap -> AgentAction.Back
+            is AgentAction.Tap,
+            is AgentAction.OpenApp -> AgentAction.Back
             is AgentAction.SetText -> AgentAction.SetText(action.ref, previousText)
             is AgentAction.Scroll -> when (action.direction) {
                 ScrollDirection.UP -> AgentAction.Scroll(ScrollDirection.DOWN)
@@ -133,6 +146,7 @@ object TrustBoundary {
                 ScrollDirection.RIGHT -> AgentAction.Scroll(ScrollDirection.LEFT)
             }
             AgentAction.Back,
+            AgentAction.Home,
             is AgentAction.Wait,
             is AgentAction.Done,
             is AgentAction.Ask -> null

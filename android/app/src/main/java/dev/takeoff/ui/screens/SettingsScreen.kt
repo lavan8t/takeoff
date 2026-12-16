@@ -16,18 +16,40 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.distinctUntilChanged
 import dev.takeoff.ui.components.FilterButtonGroup
+import dev.takeoff.ui.components.HapticTier
+import dev.takeoff.ui.components.LocalTakeoffHaptics
 import dev.takeoff.ui.components.TakeoffAppBarTitle
 import dev.takeoff.ui.components.TakeoffBackButton
+import dev.takeoff.ui.components.rememberTactileInteractionSource
+import dev.takeoff.ui.icons.Symbols
 import dev.takeoff.ui.theme.AccentPreset
 import dev.takeoff.ui.theme.Dimens
 import dev.takeoff.ui.theme.LocalTakeoffTextStyles
@@ -50,6 +72,9 @@ fun SettingsScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val effectiveDark = themeMode == ThemeMode.DARK || (themeMode == ThemeMode.SYSTEM && isSystemInDarkTheme())
+    val focusManager = LocalFocusManager.current
+    val haptics = LocalTakeoffHaptics.current
+    var showKey by remember { mutableStateOf(false) }
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -131,7 +156,10 @@ fun SettingsScreen(
                         }
                         Switch(
                             checked = usePureBlack,
-                            onCheckedChange = onPureBlackChange,
+                            onCheckedChange = {
+                                haptics.standard()
+                                onPureBlackChange(it)
+                            },
                         )
                     }
                 }
@@ -173,13 +201,86 @@ fun SettingsScreen(
                             style = LocalTakeoffTextStyles.current.listTitle,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        Spacer(modifier = Modifier.height(Dimens.space8))
-                        OutlinedTextField(
-                            value = apiKey,
-                            onValueChange = onApiKeyChange,
+                        Spacer(modifier = Modifier.height(Dimens.space4))
+                        Text(
+                            text = if (apiKey.isNotBlank()) {
+                                "Saved securely on device"
+                            } else {
+                                "Required for Gemini Live and Decisions"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (apiKey.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        Spacer(modifier = Modifier.height(Dimens.space10))
+                        val apiKeyState = rememberTextFieldState(initialText = apiKey)
+                        val latestApiKey by rememberUpdatedState(apiKey)
+                        val latestOnApiKeyChange by rememberUpdatedState(onApiKeyChange)
+                        LaunchedEffect(apiKey) {
+                            if (apiKeyState.text.toString().trim() != apiKey) {
+                                apiKeyState.setTextAndPlaceCursorAtEnd(apiKey)
+                            }
+                        }
+                        LaunchedEffect(apiKeyState) {
+                            snapshotFlow { apiKeyState.text.toString() }
+                                .distinctUntilChanged()
+                                .collect { value ->
+                                    if (value.trim() != latestApiKey) {
+                                        latestOnApiKeyChange(value)
+                                    }
+                                }
+                        }
+                        OutlinedSecureTextField(
+                            state = apiKeyState,
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Paste key for Live + Decisions") },
-                            singleLine = true,
+                            placeholder = { Text("Paste AIza... key") },
+                            textObfuscationMode = if (showKey) {
+                                TextObfuscationMode.Visible
+                            } else {
+                                TextObfuscationMode.Hidden
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            onKeyboardAction = {
+                                haptics.standard()
+                                focusManager.clearFocus()
+                            },
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val toggleInteraction = rememberTactileInteractionSource(HapticTier.Subtle)
+                                    IconButton(
+                                        onClick = { showKey = !showKey },
+                                        shapes = IconButtonDefaults.shapes(),
+                                        interactionSource = toggleInteraction,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showKey) Symbols.VisibilityOff else Symbols.Visibility,
+                                            contentDescription = if (showKey) "Hide API key" else "Show API key",
+                                        )
+                                    }
+                                    if (apiKeyState.text.isNotEmpty()) {
+                                        val clearInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                                        IconButton(
+                                            onClick = {
+                                                apiKeyState.setTextAndPlaceCursorAtEnd("")
+                                                onApiKeyChange("")
+                                            },
+                                            shapes = IconButtonDefaults.shapes(),
+                                            interactionSource = clearInteraction,
+                                        ) {
+                                            Icon(
+                                                imageVector = Symbols.Close,
+                                                contentDescription = "Clear API key",
+                                            )
+                                        }
+                                    }
+                                }
+                            },
                         )
                     }
                 }

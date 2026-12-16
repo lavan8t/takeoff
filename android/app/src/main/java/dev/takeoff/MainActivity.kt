@@ -2,6 +2,7 @@ package dev.takeoff
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,21 +18,10 @@ import androidx.core.content.ContextCompat
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.ui.NavDisplay
 import dev.takeoff.a11y.AgentRuntimeRegistry
-import dev.takeoff.audio.VoicePipeline
-import dev.takeoff.brain.GeminiLiveClient
-import dev.takeoff.shared.protocol.AgentAction
-import dev.takeoff.shared.protocol.ScrollDirection
 import dev.takeoff.ui.screens.HomeScreen
 import dev.takeoff.ui.screens.SettingsScreen
 import dev.takeoff.ui.screens.SetupScreen
-import dev.takeoff.ui.theme.AccentPreset
 import dev.takeoff.ui.theme.TakeoffTheme
-import dev.takeoff.ui.theme.ThemeMode
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import org.json.JSONObject
 
 sealed interface TakeoffRoute {
     data object Home : TakeoffRoute
@@ -40,38 +30,47 @@ sealed interface TakeoffRoute {
 }
 
 class MainActivity : ComponentActivity() {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var micGranted by mutableStateOf(false)
-    private var apiKey by mutableStateOf("")
+    private var pendingVoiceStart = false
+
+    private val takeoffApp: TakeoffApplication
+        get() = application as TakeoffApplication
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         micGranted = granted
-    }
-
-    private val liveClient by lazy { GeminiLiveClient({ apiKey }) }
-    private val voicePipeline by lazy {
-        VoicePipeline(appScope) { pcmBase64 ->
-            liveClient.sendPcmAudioChunk(pcmBase64)
+        if (granted && pendingVoiceStart) {
+            pendingVoiceStart = false
+            requestNotificationPermissionIfNeeded()
+            takeoffApp.agentController.startVoiceSession()
+        } else {
+            pendingVoiceStart = false
         }
     }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        micGranted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
+        refreshMicPermission()
+
+        val prefs = takeoffApp.preferences
+        val controller = takeoffApp.agentController
 
         setContent {
-            var themeMode by remember { mutableStateOf(ThemeMode.SYSTEM) }
-            var accentPreset by remember { mutableStateOf(AccentPreset.DYNAMIC) }
-            var usePureBlack by remember { mutableStateOf(false) }
+            val themeMode by prefs.themeMode.collectAsState()
+            val accentPreset by prefs.accentPreset.collectAsState()
+            val usePureBlack by prefs.usePureBlack.collectAsState()
+            val apiKey by prefs.apiKey.collectAsState()
 
             val serviceConnected by AgentRuntimeRegistry.serviceConnected.collectAsState()
             val agentActive by AgentRuntimeRegistry.agentActive.collectAsState()
+            val statusText by AgentRuntimeRegistry.statusText.collectAsState()
+            val lastError by AgentRuntimeRegistry.lastError.collectAsState()
             val latestSnapshot by AgentRuntimeRegistry.latestSnapshot.collectAsState()
             val actionLogs by AgentRuntimeRegistry.actionLogs.collectAsState()
 
@@ -91,9 +90,13 @@ class MainActivity : ComponentActivity() {
                                 HomeScreen(
                                     serviceConnected = serviceConnected,
                                     agentActive = agentActive,
+                                    hasApiKey = apiKey.isNotBlank(),
+                                    statusText = statusText,
+                                    lastError = lastError,
                                     latestSnapshot = latestSnapshot,
                                     actionLogs = actionLogs,
                                     onToggleAgent = { toggleAgentLoop(agentActive) },
+                                    onSendCommand = { command -> controller.sendTextCommand(command) },
                                     onOpenSetup = { backStack.add(TakeoffRoute.Setup) },
                                     onOpenSettings = { backStack.add(TakeoffRoute.Settings) },
                                 )
@@ -102,20 +105,22 @@ class MainActivity : ComponentActivity() {
                                 SetupScreen(
                                     serviceConnected = serviceConnected,
                                     micGranted = micGranted,
+                                    hasApiKey = apiKey.isNotBlank(),
                                     onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                                    onOpenSettings = { backStack.add(TakeoffRoute.Settings) },
                                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 )
                             }
                             TakeoffRoute.Settings -> NavEntry(route) {
                                 SettingsScreen(
                                     themeMode = themeMode,
-                                    onThemeModeChange = { themeMode = it },
+                                    onThemeModeChange = { prefs.setThemeMode(it) },
                                     accentPreset = accentPreset,
-                                    onAccentPresetChange = { accentPreset = it },
+                                    onAccentPresetChange = { prefs.setAccentPreset(it) },
                                     usePureBlack = usePureBlack,
-                                    onPureBlackChange = { usePureBlack = it },
+                                    onPureBlackChange = { prefs.setUsePureBlack(it) },
                                     apiKey = apiKey,
-                                    onApiKeyChange = { apiKey = it },
+                                    onApiKeyChange = { prefs.setApiKey(it) },
                                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 )
                             }
@@ -126,39 +131,44 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshMicPermission()
+    }
+
+    private fun refreshMicPermission() {
+        micGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     private fun toggleAgentLoop(currentlyActive: Boolean) {
+        val controller = takeoffApp.agentController
         if (currentlyActive) {
-            voicePipeline.stopCapture()
-            liveClient.disconnect()
-            AgentRuntimeRegistry.setAgentActive(false)
-            AgentRuntimeRegistry.appendLog("Agent stopped by user", "User", isLocal = true)
+            controller.stopSession(reason = "Stopped by user")
             return
         }
 
         if (!micGranted) {
+            pendingVoiceStart = true
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
 
-        AgentRuntimeRegistry.setAgentActive(true)
-        AgentRuntimeRegistry.appendLog("Voice session started", "LiveAPI", isLocal = false)
-        liveClient.connect { name, argsJson ->
-            val args = JSONObject(argsJson)
-            val service = AgentRuntimeRegistry.activeService ?: return@connect
-            when (name) {
-                "tap" -> service.executeAction(AgentAction.Tap(args.optInt("ref")))
-                "set_text" -> service.executeAction(AgentAction.SetText(args.optInt("ref"), args.optString("text")))
-                "scroll" -> service.executeAction(AgentAction.Scroll(ScrollDirection.DOWN))
-                "done" -> service.executeAction(AgentAction.Done(args.optString("summary", "Completed")))
-            }
-        }
-        voicePipeline.startCapture()
-    }
-
-    override fun onDestroy() {
-        voicePipeline.stopCapture()
-        liveClient.disconnect()
-        appScope.cancel()
-        super.onDestroy()
+        requestNotificationPermissionIfNeeded()
+        controller.startVoiceSession()
     }
 }

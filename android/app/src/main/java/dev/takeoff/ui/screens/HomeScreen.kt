@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -26,7 +28,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.takeoff.a11y.ActionLogEntry
@@ -66,18 +73,24 @@ enum class AgentFilterMode(val label: String) {
 fun HomeScreen(
     serviceConnected: Boolean,
     agentActive: Boolean,
+    hasApiKey: Boolean,
+    statusText: String,
+    lastError: String?,
     latestSnapshot: UiTreeSnapshot?,
     actionLogs: List<ActionLogEntry>,
     onToggleAgent: () -> Unit,
+    onSendCommand: (String) -> Unit,
     onOpenSetup: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var menuExpanded by remember { mutableStateOf(false) }
     var filterMode by remember { mutableStateOf(AgentFilterMode.ALL) }
+    var commandDraft by remember { mutableStateOf("") }
 
     val filteredLogs = remember(actionLogs, filterMode) {
         when (filterMode) {
@@ -148,8 +161,9 @@ fun HomeScreen(
                     val statusColors = MaterialTheme.takeoffStatusColors
                     val containerColor by animateColorAsState(
                         targetValue = when {
+                            lastError != null -> MaterialTheme.colorScheme.errorContainer
                             agentActive -> statusColors.localStepContainer
-                            serviceConnected -> statusColors.readyContainer
+                            serviceConnected && hasApiKey -> statusColors.readyContainer
                             else -> statusColors.warningContainer
                         },
                         animationSpec = TakeoffMotion.effects(),
@@ -157,8 +171,9 @@ fun HomeScreen(
                     )
                     val contentColor by animateColorAsState(
                         targetValue = when {
+                            lastError != null -> MaterialTheme.colorScheme.onErrorContainer
                             agentActive -> statusColors.onLocalStepContainer
-                            serviceConnected -> statusColors.onReadyContainer
+                            serviceConnected && hasApiKey -> statusColors.onReadyContainer
                             else -> statusColors.onWarningContainer
                         },
                         animationSpec = TakeoffMotion.effects(),
@@ -187,9 +202,11 @@ fun HomeScreen(
                                 )
                                 Text(
                                     text = when {
-                                        agentActive -> "Live loop active"
-                                        serviceConnected -> "Accessibility ready"
-                                        else -> "Setup required"
+                                        lastError != null -> "Attention needed"
+                                        agentActive -> "Live loop: $statusText"
+                                        !serviceConnected -> "Accessibility setup required"
+                                        !hasApiKey -> "Gemini API key required"
+                                        else -> "Ready"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                 )
@@ -203,36 +220,110 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(Dimens.space4))
                             Text(
-                                text = pkg,
-                                style = LocalTakeoffTextStyles.current.mono,
-                                maxLines = 1,
+                                text = lastError ?: pkg,
+                                style = if (lastError != null) {
+                                    MaterialTheme.typography.bodyMedium
+                                } else {
+                                    LocalTakeoffTextStyles.current.mono
+                                },
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (!serviceConnected) {
-                                Spacer(modifier = Modifier.height(Dimens.space12))
-                                val setupInteraction = rememberTactileInteractionSource(HapticTier.Standard)
-                                FilledTonalButton(
-                                    onClick = onOpenSetup,
-                                    shapes = ButtonDefaults.shapes(),
-                                    interactionSource = setupInteraction,
-                                ) {
-                                    Text("Open Setup Checklist")
+                            Spacer(modifier = Modifier.height(Dimens.space12))
+                            Row(horizontalArrangement = Arrangement.spacedBy(Dimens.space8)) {
+                                if (!serviceConnected) {
+                                    val setupInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                                    FilledTonalButton(
+                                        onClick = onOpenSetup,
+                                        shapes = ButtonDefaults.shapes(),
+                                        interactionSource = setupInteraction,
+                                    ) {
+                                        Text("Open Setup")
+                                    }
                                 }
-                            } else {
-                                Spacer(modifier = Modifier.height(Dimens.space12))
-                                val toggleInteraction = rememberTactileInteractionSource(HapticTier.Heavy)
-                                Button(
-                                    onClick = onToggleAgent,
-                                    shapes = ButtonDefaults.shapesFor(ButtonDefaults.MediumContainerHeight),
-                                    interactionSource = toggleInteraction,
+                                if (!hasApiKey) {
+                                    val keyInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                                    FilledTonalButton(
+                                        onClick = onOpenSettings,
+                                        shapes = ButtonDefaults.shapes(),
+                                        interactionSource = keyInteraction,
+                                    ) {
+                                        Text("Add API Key")
+                                    }
+                                }
+                                if (serviceConnected && hasApiKey) {
+                                    val toggleInteraction = rememberTactileInteractionSource(HapticTier.Heavy)
+                                    Button(
+                                        onClick = onToggleAgent,
+                                        shapes = ButtonDefaults.shapesFor(ButtonDefaults.MediumContainerHeight),
+                                        interactionSource = toggleInteraction,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (agentActive) Symbols.Stop else Symbols.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(Dimens.space8))
+                                        Text(if (agentActive) "Stop Agent" else "Start Voice")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (serviceConnected && hasApiKey) {
+                    item(key = "command_bar") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = Dimens.space12),
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = Dimens.space12, vertical = Dimens.space8),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = commandDraft,
+                                    onValueChange = { commandDraft = it },
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = { Text("Type a command, e.g. Open Settings") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(
+                                        onSend = {
+                                            val text = commandDraft.trim()
+                                            if (text.isNotEmpty()) {
+                                                onSendCommand(text)
+                                                commandDraft = ""
+                                                focusManager.clearFocus()
+                                            }
+                                        },
+                                    ),
+                                )
+                                Spacer(modifier = Modifier.width(Dimens.space8))
+                                val sendInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                                IconButton(
+                                    onClick = {
+                                        val text = commandDraft.trim()
+                                        if (text.isNotEmpty()) {
+                                            onSendCommand(text)
+                                            commandDraft = ""
+                                            focusManager.clearFocus()
+                                        }
+                                    },
+                                    enabled = commandDraft.isNotBlank(),
+                                    shapes = IconButtonDefaults.shapes(),
+                                    interactionSource = sendInteraction,
                                 ) {
                                     Icon(
-                                        imageVector = if (agentActive) Symbols.Stop else Symbols.PlayArrow,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
+                                        imageVector = Symbols.Send,
+                                        contentDescription = "Send command",
                                     )
-                                    Spacer(modifier = Modifier.width(Dimens.space8))
-                                    Text(if (agentActive) "Stop Agent" else "Start Agent")
                                 }
                             }
                         }
@@ -326,7 +417,14 @@ fun HomeScreen(
 
             val fabInteraction = rememberTactileInteractionSource(HapticTier.Heavy)
             FloatingActionButton(
-                onClick = onToggleAgent,
+                onClick = {
+                    when {
+                        agentActive -> onToggleAgent()
+                        !serviceConnected -> onOpenSetup()
+                        !hasApiKey -> onOpenSettings()
+                        else -> onToggleAgent()
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = Dimens.space16, bottom = navBarBottom + Dimens.space16),

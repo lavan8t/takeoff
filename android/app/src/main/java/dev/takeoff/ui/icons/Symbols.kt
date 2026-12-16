@@ -297,4 +297,109 @@ object Symbols {
             }
         }
     }
+
+    val Send: ImageVector by lazy {
+        symbol("Send") {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(5.2f, 33.4f)
+                verticalLineTo(22.9f)
+                lineTo(18.5f, 20f)
+                lineTo(5.2f, 17.1f)
+                verticalLineTo(6.6f)
+                lineTo(35.8f, 20f)
+                close()
+            }
+        }
+    }
+
+    val Visibility: ImageVector by lazy {
+        symbol("Visibility") {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(20f, 26.2f)
+                quadToRelative(2.6f, 0f, 4.4f, -1.8f)
+                reflectiveQuadToRelative(1.8f, -4.4f)
+                quadToRelative(0f, -2.6f, -1.8f, -4.4f)
+                reflectiveQuadToRelative(-4.4f, -1.8f)
+                quadToRelative(-2.6f, 0f, -4.4f, 1.8f)
+                reflectiveQuadToRelative(-1.8f, 4.4f)
+                quadToRelative(0f, 2.6f, 1.8f, 4.4f)
+                reflectiveQuadToRelative(4.4f, 1.8f)
+                close()
+                moveTo(20f, 32f)
+                quadToRelative(-5.9f, 0f, -10.8f, -3.3f)
+                reflectiveQuadTo(2f, 20f)
+                quadToRelative(2.3f, -5.4f, 7.2f, -8.7f)
+                reflectiveQuadTo(20f, 8f)
+                quadToRelative(5.9f, 0f, 10.8f, 3.3f)
+                reflectiveQuadTo(38f, 20f)
+                quadToRelative(-2.3f, 5.4f, -7.2f, 8.7f)
+                reflectiveQuadTo(20f, 32f)
+                close()
+            }
+        }
+    }
+
+    val VisibilityOff: ImageVector by lazy {
+        symbol("VisibilityOff") {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(25.2f, 21.6f)
+                lineToRelative(-6.8f, -6.8f)
+                quadToRelative(0.4f, -0.1f, 0.8f, -0.2f)
+                reflectiveQuadToRelative(0.8f, -0.1f)
+                quadToRelative(2.6f, 0f, 4.4f, 1.8f)
+                reflectiveQuadToRelative(1.8f, 4.4f)
+                quadToRelative(0f, 0.5f, -0.1f, 0.9f)
+                reflectiveQuadToRelative(-0.2f, 0.8f)
+                close()
+                moveTo(31.8f, 28.2f)
+                lineToRelative(-2.6f, -2.6f)
+                quadToRelative(2.1f, -1.3f, 3.7f, -3f)
+                reflectiveQuadTo(35.3f, 20f)
+                quadToRelative(-2.1f, -4.4f, -6.1f, -7f)
+                reflectiveQuadTo(20f, 10.4f)
+                quadToRelative(-1.6f, 0f, -3.1f, 0.4f)
+                reflectiveQuadToRelative(-2.9f, 1f)
+                lineToRelative(-2.6f, -2.6f)
+                quadToRelative(2f, -1f, 4.1f, -1.5f)
+                reflectiveQuadToRelative(4.5f, -0.5f)
+                quadToRelative(5.9f, 0f, 10.8f, 3.3f)
+                reflectiveQuadTo(38f, 20f)
+                quadToRelative(-1.1f, 2.7f, -2.7f, 4.8f)
+                reflectiveQuadToRelative(-3.5f, 3.4f)
+                close()
+                moveTo(33.2f, 36.6f)
+                lineTo(26.8f, 30.2f)
+                quadToRelative(-1.6f, 0.7f, -3.3f, 1f)
+                reflectiveQuadToRelative(-3.5f, 0.3f)
+                quadToRelative(-5.9f, 0f, -10.8f, -3.3f)
+                reflectiveQuadTo(2f, 20f)
+                quadToRelative(1.2f, -2.8f, 3.1f, -5.1f)
+                reflectiveQuadToRelative(4.2f, -3.9f)
+                lineTo(3.4f, 5.1f)
+                lineToRelative(2.4f, -2.4f)
+                lineToRelative(29.8f, 29.8f)
+                close()
+            }
+        }
+    }
+
+    val Close: ImageVector by lazy {
+        symbol("Close") {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(10.6f, 31.8f)
+                lineTo(8.2f, 29.4f)
+                lineTo(17.6f, 20f)
+                lineTo(8.2f, 10.6f)
+                lineTo(10.6f, 8.2f)
+                lineTo(20f, 17.6f)
+                lineTo(29.4f, 8.2f)
+                lineTo(31.8f, 10.6f)
+                lineTo(22.4f, 20f)
+                lineTo(31.8f, 29.4f)
+                lineTo(29.4f, 31.8f)
+                lineTo(20f, 22.4f)
+                close()
+            }
+        }
+    }
 }

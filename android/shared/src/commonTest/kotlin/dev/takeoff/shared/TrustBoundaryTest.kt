@@ -61,5 +61,13 @@ class TrustBoundaryTest {
         assertEquals(AgentAction.Tap(1), decision.resolve(snapshot(label = "Confirm order")))
         assertEquals(AgentAction.Scroll(ScrollDirection.DOWN), decision.resolve(snapshot(label = "Inbox")))
         assertEquals(AgentAction.Back, TrustBoundary.inverseOf(AgentAction.Tap(1)))
+        assertEquals(AgentAction.Back, TrustBoundary.inverseOf(AgentAction.OpenApp("Settings")))
+        assertIs<TrustVerdict.Allowed>(
+            TrustBoundary.evaluate(
+                action = AgentAction.Home,
+                snapshot = snapshot(pkg = "com.android.permissioncontroller", label = "Allow"),
+                micConfirmed = false,
+            ),
+        )
     }
 }

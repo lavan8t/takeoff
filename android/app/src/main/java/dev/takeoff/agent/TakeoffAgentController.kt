@@ -1,0 +1,281 @@
+package dev.takeoff.agent
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import dev.takeoff.a11y.AgentRuntimeRegistry
+import dev.takeoff.audio.VoicePipeline
+import dev.takeoff.brain.GeminiLiveCallbacks
+import dev.takeoff.brain.GeminiLiveClient
+import dev.takeoff.brain.LiveSessionState
+import dev.takeoff.data.TakeoffPreferences
+import dev.takeoff.service.TakeoffAgentService
+import dev.takeoff.shared.agent.StuckLoopDetector
+import dev.takeoff.shared.agent.UndoStack
+import dev.takeoff.shared.protocol.AgentAction
+import dev.takeoff.shared.protocol.ScrollDirection
+import dev.takeoff.shared.protocol.TrustBoundary
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+class TakeoffAgentController(
+    private val appContext: Context,
+    val preferences: TakeoffPreferences,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val stuckDetector = StuckLoopDetector(threshold = 3)
+    private val undoStack = UndoStack()
+    private var delayedStopJob: Job? = null
+
+    private val liveClient = GeminiLiveClient(
+        apiKeyProvider = { preferences.currentApiKey() },
+    )
+
+    val liveState: StateFlow<LiveSessionState> = liveClient.state
+
+    private val voicePipeline = VoicePipeline(
+        scope = scope,
+        onPcmChunkBase64 = { pcmBase64 ->
+            liveClient.sendPcmAudioChunk(pcmBase64)
+        },
+        onError = { err ->
+            AgentRuntimeRegistry.appendLog(err, "Audio", isLocal = true)
+            stopSession(errorMessage = err)
+        },
+    )
+
+    init {
+        AgentRuntimeRegistry.stopHandler = {
+            scope.launch {
+                stopSession(reason = "Stopped by user")
+            }
+        }
+    }
+
+    fun startVoiceSession() {
+        startSession(withVoice = true, initialTextPrompt = null)
+    }
+
+    fun sendTextCommand(prompt: String) {
+        val cleaned = prompt.trim()
+        if (cleaned.isEmpty()) return
+
+        if (liveClient.state.value == LiveSessionState.ACTIVE) {
+            AgentRuntimeRegistry.setError(null)
+            AgentRuntimeRegistry.setStatusText("Thinking")
+            AgentRuntimeRegistry.appendLog("You: $cleaned", "Text", isLocal = true)
+            liveClient.sendTextPrompt(cleaned)
+            return
+        }
+        startSession(withVoice = false, initialTextPrompt = cleaned)
+    }
+
+    private fun startSession(withVoice: Boolean, initialTextPrompt: String?) {
+        delayedStopJob?.cancel()
+        delayedStopJob = null
+
+        val key = preferences.currentApiKey()
+        if (key.isEmpty()) {
+            val msg = "Set your Gemini API key in Settings first."
+            AgentRuntimeRegistry.setError(msg)
+            AgentRuntimeRegistry.appendLog(msg, "Config", isLocal = true)
+            return
+        }
+
+        if (!AgentRuntimeRegistry.serviceConnected.value || AgentRuntimeRegistry.activeService == null) {
+            val msg = "Enable Takeoff Accessibility Service in Setup first."
+            AgentRuntimeRegistry.setError(msg)
+            AgentRuntimeRegistry.appendLog(msg, "Accessibility", isLocal = true)
+            return
+        }
+
+        val hasMic = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (withVoice && !hasMic) {
+            val msg = "Microphone permission required for voice mode."
+            AgentRuntimeRegistry.setError(msg)
+            AgentRuntimeRegistry.appendLog(msg, "Permission", isLocal = true)
+            return
+        }
+
+        stuckDetector.reset()
+        undoStack.clear()
+        AgentRuntimeRegistry.setError(null)
+        AgentRuntimeRegistry.setAgentActive(true)
+        AgentRuntimeRegistry.setStatusText("Connecting")
+        AgentRuntimeRegistry.appendLog(
+            if (withVoice) "Connecting Live voice session" else "Connecting Live command session",
+            "LiveAPI",
+            isLocal = false,
+        )
+
+        if (withVoice && hasMic) {
+            TakeoffAgentService.start(appContext)
+        }
+
+        liveClient.connect(
+            object : GeminiLiveCallbacks {
+                override fun onSetupComplete() {
+                    scope.launch {
+                        AgentRuntimeRegistry.setStatusText(if (withVoice) "Listening" else "Thinking")
+                        AgentRuntimeRegistry.appendLog("Live session ready", "LiveAPI", isLocal = false)
+                        if (withVoice) {
+                            voicePipeline.startCapture()
+                        } else {
+                            voicePipeline.startPlaybackIfNeeded()
+                        }
+                        if (!initialTextPrompt.isNullOrBlank()) {
+                            AgentRuntimeRegistry.appendLog("You: $initialTextPrompt", "Text", isLocal = true)
+                            liveClient.sendTextPrompt(initialTextPrompt)
+                        }
+                    }
+                }
+
+                override fun onToolCall(id: String, name: String, argsJson: String) {
+                    scope.launch {
+                        handleToolCall(id, name, argsJson)
+                    }
+                }
+
+                override fun onAudioOutput(base64Pcm24k: String) {
+                    AgentRuntimeRegistry.setStatusText("Speaking")
+                    voicePipeline.enqueuePlaybackPcm(base64Pcm24k)
+                }
+
+                override fun onInterrupted() {
+                    voicePipeline.clearPlaybackBuffer()
+                    AgentRuntimeRegistry.setStatusText(if (withVoice) "Listening" else "Thinking")
+                }
+
+                override fun onUserTranscript(text: String) {
+                    AgentRuntimeRegistry.appendLog("You: $text", "Voice", isLocal = false)
+                }
+
+                override fun onModelTranscript(text: String) {
+                    AgentRuntimeRegistry.appendLog("Takeoff: $text", "LiveAPI", isLocal = false)
+                }
+
+                override fun onError(message: String) {
+                    scope.launch {
+                        AgentRuntimeRegistry.appendLog("Live error: $message", "LiveAPI", isLocal = false)
+                        stopSession(errorMessage = message)
+                    }
+                }
+
+                override fun onClosed(code: Int, reason: String) {
+                    scope.launch {
+                        if (AgentRuntimeRegistry.agentActive.value) {
+                            stopSession(reason = if (reason.isNotBlank()) "Session closed: $reason" else "Session closed")
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    private suspend fun handleToolCall(callId: String, name: String, argsJson: String) {
+        val service = AgentRuntimeRegistry.activeService
+        if (service == null) {
+            val out = JSONObject()
+                .put("ok", false)
+                .put("message", "Accessibility service disconnected")
+            liveClient.sendToolResponse(callId, name, out)
+            stopSession(errorMessage = "Accessibility service disconnected")
+            return
+        }
+
+        val args = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
+        AgentRuntimeRegistry.setStatusText("Action: $name")
+
+        if (name == "read_ui_tree") {
+            val snapshot = service.readTreeForAgent()
+            AgentRuntimeRegistry.appendLog(
+                "Read UI tree (${snapshot.nodes.size} nodes in ${snapshot.packageName.ifEmpty { "unknown" }})",
+                "Tree",
+                isLocal = true,
+            )
+            val output = JSONObject()
+                .put("ok", true)
+                .put("package_name", snapshot.packageName)
+                .put("window_title", snapshot.windowTitle)
+                .put("ui_tree", snapshot.toUntrustedPromptBlock(limit = 30))
+            liveClient.sendToolResponse(callId, name, output)
+            return
+        }
+
+        val action: AgentAction? = when (name) {
+            "tap" -> AgentAction.Tap(args.optInt("ref"))
+            "set_text" -> AgentAction.SetText(args.optInt("ref"), args.optString("text"))
+            "scroll" -> {
+                val dir = runCatching {
+                    ScrollDirection.valueOf(args.optString("direction", "DOWN").uppercase())
+                }.getOrDefault(ScrollDirection.DOWN)
+                AgentAction.Scroll(dir)
+            }
+            "back" -> AgentAction.Back
+            "home" -> AgentAction.Home
+            "open_app" -> AgentAction.OpenApp(args.optString("query"))
+            "wait_ms" -> AgentAction.Wait(args.optLong("duration_ms", 400L))
+            "done" -> AgentAction.Done(args.optString("summary", "Completed"))
+            else -> null
+        }
+
+        if (action == null) {
+            liveClient.sendToolResponse(
+                callId,
+                name,
+                JSONObject().put("ok", false).put("message", "Unknown tool: $name"),
+            )
+            return
+        }
+
+        val micConfirmed = args.optBoolean("confirmed", false)
+        val result = service.executeActionAndSettle(action, micConfirmed = micConfirmed)
+
+        if (result.success) {
+            undoStack.push(TrustBoundary.inverseOf(action))
+        }
+        val stuck = action !is AgentAction.Done &&
+            action !is AgentAction.Wait &&
+            stuckDetector.record(result.snapshot.signatureHash())
+
+        val output = JSONObject()
+            .put("ok", result.success)
+            .put("message", result.message)
+            .put("stuck_loop_detected", stuck)
+            .put("ui_tree", result.snapshot.toUntrustedPromptBlock(limit = 30))
+
+        liveClient.sendToolResponse(callId, name, output)
+
+        if (action is AgentAction.Done) {
+            delayedStopJob?.cancel()
+            delayedStopJob = scope.launch {
+                delay(4500L)
+                stopSession(reason = "Task completed")
+            }
+        }
+    }
+
+    fun stopSession(errorMessage: String? = null, reason: String? = null) {
+        delayedStopJob?.cancel()
+        delayedStopJob = null
+        voicePipeline.stopCapture()
+        liveClient.disconnect()
+        TakeoffAgentService.stop(appContext)
+        AgentRuntimeRegistry.setAgentActive(false)
+        AgentRuntimeRegistry.setError(errorMessage)
+        if (!reason.isNullOrBlank()) {
+            AgentRuntimeRegistry.appendLog(reason, "System", isLocal = true)
+        }
+    }
+}

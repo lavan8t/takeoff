@@ -5,11 +5,13 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import dev.takeoff.shared.protocol.AgentAction
 import dev.takeoff.shared.protocol.ScrollDirection
 import dev.takeoff.shared.protocol.TrustBoundary
@@ -27,7 +29,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 
 data class ActionLogEntry(
     val id: Long,
@@ -37,7 +45,15 @@ data class ActionLogEntry(
     val isLocal: Boolean,
 )
 
+data class ActionExecutionResult(
+    val success: Boolean,
+    val message: String,
+    val snapshot: UiTreeSnapshot,
+)
+
 object AgentRuntimeRegistry {
+    private val nextLogId = AtomicLong(1L)
+
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected.asStateFlow()
 
@@ -50,8 +66,17 @@ object AgentRuntimeRegistry {
     private val _agentActive = MutableStateFlow(false)
     val agentActive: StateFlow<Boolean> = _agentActive.asStateFlow()
 
+    private val _statusText = MutableStateFlow("Idle")
+    val statusText: StateFlow<String> = _statusText.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
     @Volatile
     var activeService: TakeoffAccessibilityService? = null
+
+    @Volatile
+    var stopHandler: (() -> Unit)? = null
 
     fun onServiceStateChanged(connected: Boolean, service: TakeoffAccessibilityService?) {
         _serviceConnected.value = connected
@@ -64,18 +89,39 @@ object AgentRuntimeRegistry {
 
     fun setAgentActive(active: Boolean) {
         _agentActive.value = active
+        if (!active && _lastError.value == null) {
+            _statusText.value = "Idle"
+        }
+    }
+
+    fun setStatusText(status: String) {
+        _statusText.value = status
+    }
+
+    fun setError(error: String?) {
+        _lastError.value = error
+        if (error != null) {
+            _statusText.value = "Error"
+        }
+    }
+
+    fun clearLogs() {
+        _actionLogs.value = emptyList()
+    }
+
+    fun requestStop() {
+        stopHandler?.invoke()
     }
 
     fun appendLog(summary: String, source: String, isLocal: Boolean) {
-        val now = System.currentTimeMillis()
         val entry = ActionLogEntry(
-            id = now + _actionLogs.value.size,
-            timestampMs = now,
+            id = nextLogId.getAndIncrement(),
+            timestampMs = System.currentTimeMillis(),
             summary = summary,
             source = source,
             isLocal = isLocal,
         )
-        _actionLogs.value = (listOf(entry) + _actionLogs.value).take(50)
+        _actionLogs.value = (listOf(entry) + _actionLogs.value).take(80)
     }
 }
 
@@ -84,11 +130,32 @@ class TakeoffAccessibilityService : AccessibilityService() {
     private var debounceJob: Job? = null
     private val nodeRefMap = mutableMapOf<Int, AccessibilityNodeInfo>()
     private var lastSnapshot: UiTreeSnapshot? = null
+    private var overlayController: TakeoffOverlayController? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        overlayController = TakeoffOverlayController(this) {
+            AgentRuntimeRegistry.requestStop()
+        }
         AgentRuntimeRegistry.onServiceStateChanged(true, this)
         AgentRuntimeRegistry.appendLog("Accessibility service connected", "System", isLocal = true)
+
+        val initial = captureTreeSnapshot()
+        lastSnapshot = initial
+        AgentRuntimeRegistry.updateSnapshot(initial)
+
+        serviceScope.launch {
+            combine(
+                AgentRuntimeRegistry.agentActive,
+                AgentRuntimeRegistry.statusText,
+            ) { active, status -> active to status }.collect { (active, status) ->
+                if (active) {
+                    overlayController?.show("Takeoff: $status")
+                } else {
+                    overlayController?.hide()
+                }
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -106,32 +173,56 @@ class TakeoffAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        AgentRuntimeRegistry.setAgentActive(false)
+        AgentRuntimeRegistry.requestStop()
     }
 
     override fun onDestroy() {
+        overlayController?.hide()
+        overlayController = null
         AgentRuntimeRegistry.onServiceStateChanged(false, null)
         serviceScope.cancel()
-        clearNodeRefs()
+        nodeRefMap.clear()
         super.onDestroy()
     }
 
+    suspend fun readTreeForAgent(): UiTreeSnapshot = withContext(Dispatchers.Main.immediate) {
+        val snapshot = captureTreeSnapshot()
+        lastSnapshot = snapshot
+        AgentRuntimeRegistry.updateSnapshot(snapshot)
+        snapshot
+    }
+
     fun captureTreeSnapshot(): UiTreeSnapshot {
-        clearNodeRefs()
+        val updatedRefMap = mutableMapOf<Int, AccessibilityNodeInfo>()
         val collected = mutableListOf<UiNode>()
         var refCounter = 1
         var topPkg = ""
         var title = ""
 
-        val allWindows = windows.sortedByDescending { it.layer }
+        val allWindows = windows
+            .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            .sortedByDescending { it.layer }
+
         for (window in allWindows) {
             val root = window.root ?: continue
-            if (topPkg.isEmpty()) {
-                topPkg = root.packageName?.toString().orEmpty()
+            val rootPkg = root.packageName?.toString().orEmpty()
+            if (topPkg.isEmpty() && rootPkg.isNotEmpty()) {
+                topPkg = rootPkg
                 title = window.title?.toString().orEmpty()
             }
-            refCounter = walkNode(root, collected, refCounter)
+            refCounter = walkNode(root, collected, updatedRefMap, refCounter)
         }
+
+        if (collected.isEmpty()) {
+            val activeRoot = rootInActiveWindow
+            if (activeRoot != null) {
+                topPkg = activeRoot.packageName?.toString().orEmpty()
+                walkNode(activeRoot, collected, updatedRefMap, refCounter)
+            }
+        }
+
+        nodeRefMap.clear()
+        nodeRefMap.putAll(updatedRefMap)
 
         return UiTreeSnapshot(
             packageName = topPkg,
@@ -144,8 +235,11 @@ class TakeoffAccessibilityService : AccessibilityService() {
     private fun walkNode(
         node: AccessibilityNodeInfo,
         out: MutableList<UiNode>,
+        refMap: MutableMap<Int, AccessibilityNodeInfo>,
         nextRef: Int,
     ): Int {
+        if (!node.isVisibleToUser) return nextRef
+
         var ref = nextRef
         val rect = Rect()
         node.getBoundsInScreen(rect)
@@ -155,9 +249,10 @@ class TakeoffAccessibilityService : AccessibilityService() {
             .orEmpty()
 
         val actionable = node.isClickable || node.isEditable || node.isScrollable
-        if (actionable || label.isNotEmpty()) {
+        val hasValidBounds = rect.width() > 0 && rect.height() > 0
+        if (hasValidBounds && (actionable || label.isNotEmpty())) {
             val assignedRef = ref++
-            nodeRefMap[assignedRef] = node
+            refMap[assignedRef] = node
             out += UiNode(
                 ref = assignedRef,
                 role = node.className?.toString()?.substringAfterLast('.') ?: "Node",
@@ -174,57 +269,152 @@ class TakeoffAccessibilityService : AccessibilityService() {
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            ref = walkNode(child, out, ref)
+            ref = walkNode(child, out, refMap, ref)
         }
         return ref
     }
 
-    fun executeAction(action: AgentAction, micConfirmed: Boolean = false): Boolean {
+    suspend fun executeActionAndSettle(
+        action: AgentAction,
+        micConfirmed: Boolean = false,
+    ): ActionExecutionResult = withContext(Dispatchers.Main.immediate) {
         val snapshot = lastSnapshot ?: captureTreeSnapshot()
         when (val verdict = TrustBoundary.evaluate(action, snapshot, micConfirmed)) {
             is TrustVerdict.Blocked -> {
                 AgentRuntimeRegistry.appendLog(verdict.reason, "TrustBoundary", isLocal = true)
-                return false
+                return@withContext ActionExecutionResult(false, verdict.reason, snapshot)
             }
             is TrustVerdict.RequiresMicConfirmation -> {
                 AgentRuntimeRegistry.appendLog(verdict.reason, "TrustBoundary", isLocal = true)
-                return false
+                return@withContext ActionExecutionResult(
+                    success = false,
+                    message = "${verdict.reason}. Ask the user aloud for explicit confirmation before calling tap with confirmed=true.",
+                    snapshot = snapshot,
+                )
             }
             TrustVerdict.Allowed -> Unit
         }
 
-        return when (action) {
-            is AgentAction.Tap -> dispatchTap(action.ref, snapshot)
-            is AgentAction.SetText -> executeTextLadder(action.ref, action.text)
-            is AgentAction.Scroll -> dispatchScroll(action.direction)
-            AgentAction.Back -> performGlobalAction(GLOBAL_ACTION_BACK)
-            is AgentAction.Wait -> true
+        val (ok, msg, settleDelayMs) = when (action) {
+            is AgentAction.Tap -> {
+                val tapped = dispatchTap(action.ref, snapshot)
+                val targetLabel = snapshot.findByRef(action.ref)?.label?.ifEmpty { "ref ${action.ref}" }
+                    ?: "ref ${action.ref}"
+                Triple(
+                    tapped,
+                    if (tapped) "Tapped [$targetLabel]" else "Failed to tap [$targetLabel]",
+                    350L,
+                )
+            }
+            is AgentAction.SetText -> {
+                val entered = executeTextLadder(action.ref, action.text)
+                Triple(
+                    entered,
+                    if (entered) "Entered text on ref ${action.ref}" else "Failed to enter text on ref ${action.ref}",
+                    300L,
+                )
+            }
+            is AgentAction.Scroll -> {
+                val scrolled = dispatchScroll(action.direction)
+                AgentRuntimeRegistry.appendLog("Scroll ${action.direction.name}", "Executor", isLocal = true)
+                Triple(
+                    scrolled,
+                    if (scrolled) "Scrolled ${action.direction.name}" else "Scroll failed",
+                    350L,
+                )
+            }
+            AgentAction.Back -> {
+                val backed = performGlobalAction(GLOBAL_ACTION_BACK)
+                AgentRuntimeRegistry.appendLog("Navigate Back", "Executor", isLocal = true)
+                Triple(backed, if (backed) "Navigated back" else "Back action failed", 350L)
+            }
+            AgentAction.Home -> {
+                val homed = performGlobalAction(GLOBAL_ACTION_HOME)
+                AgentRuntimeRegistry.appendLog("Navigate Home", "Executor", isLocal = true)
+                Triple(homed, if (homed) "Navigated to Home screen" else "Home action failed", 450L)
+            }
+            is AgentAction.OpenApp -> {
+                val (opened, label) = launchAppByQuery(action.query)
+                AgentRuntimeRegistry.appendLog(
+                    if (opened) "Opened $label" else "App not found: ${action.query}",
+                    "Executor",
+                    isLocal = true,
+                )
+                Triple(
+                    opened,
+                    if (opened) "Launched $label" else "No installed launcher app matched '${action.query}'",
+                    650L,
+                )
+            }
+            is AgentAction.Wait -> {
+                val duration = action.durationMs.coerceIn(100L, 3000L)
+                delay(duration)
+                Triple(true, "Waited ${duration} ms", 0L)
+            }
             is AgentAction.Done -> {
-                AgentRuntimeRegistry.setAgentActive(false)
                 AgentRuntimeRegistry.appendLog("Done: ${action.summary}", "Agent", isLocal = true)
-                true
+                AgentRuntimeRegistry.setStatusText("Done")
+                Triple(true, "Task completed: ${action.summary}", 0L)
             }
             is AgentAction.Ask -> {
                 AgentRuntimeRegistry.appendLog("Ask: ${action.question}", "Agent", isLocal = false)
-                true
+                Triple(true, action.question, 0L)
             }
         }
+
+        if (settleDelayMs > 0L) {
+            delay(settleDelayMs)
+        }
+        val settled = captureTreeSnapshot()
+        lastSnapshot = settled
+        AgentRuntimeRegistry.updateSnapshot(settled)
+        ActionExecutionResult(ok, msg, settled)
     }
 
-    private fun dispatchTap(ref: Int, snapshot: UiTreeSnapshot): Boolean {
+    private suspend fun dispatchTap(ref: Int, snapshot: UiTreeSnapshot): Boolean {
         val node = snapshot.findByRef(ref) ?: return false
         val path = Path().apply {
             moveTo(node.bounds.centerX.toFloat(), node.bounds.centerY.toFloat())
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val ok = dispatchGesture(gesture, null, null)
-        AgentRuntimeRegistry.appendLog("Tap [$ref] ${node.label}", "Executor", isLocal = true)
-        return ok
+        val gestureOk = withTimeoutOrNull(800L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                val dispatched = dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    },
+                    null,
+                )
+                if (!dispatched && cont.isActive) {
+                    cont.resume(false)
+                }
+            }
+        } ?: false
+
+        val finalOk = if (gestureOk) {
+            true
+        } else {
+            nodeRefMap[ref]?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        }
+        AgentRuntimeRegistry.appendLog(
+            if (finalOk) "Tap [$ref] ${node.label}" else "Tap failed [$ref] ${node.label}",
+            "Executor",
+            isLocal = true,
+        )
+        return finalOk
     }
 
     private fun executeTextLadder(ref: Int, text: String): Boolean {
         val target = nodeRefMap[ref] ?: return false
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
@@ -235,7 +425,6 @@ class TakeoffAccessibilityService : AccessibilityService() {
 
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         clipboard?.setPrimaryClip(ClipData.newPlainText("takeoff_input", text))
-        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         AgentRuntimeRegistry.appendLog(
             if (pasted) "SetText [$ref] via clipboard paste" else "SetText [$ref] failed",
@@ -245,7 +434,7 @@ class TakeoffAccessibilityService : AccessibilityService() {
         return pasted
     }
 
-    private fun dispatchScroll(direction: ScrollDirection): Boolean {
+    private suspend fun dispatchScroll(direction: ScrollDirection): Boolean {
         val dm = resources.displayMetrics
         val cx = dm.widthPixels / 2f
         val cy = dm.heightPixels / 2f
@@ -272,11 +461,59 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 }
             }
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 180L)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 200L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return withTimeoutOrNull(900L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                val dispatched = dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    },
+                    null,
+                )
+                if (!dispatched && cont.isActive) {
+                    cont.resume(false)
+                }
+            }
+        } ?: false
     }
 
-    private fun clearNodeRefs() {
-        nodeRefMap.clear()
+    private fun launchAppByQuery(rawQuery: String): Pair<Boolean, String> {
+        val query = rawQuery.trim().lowercase()
+        if (query.isEmpty()) return false to rawQuery
+
+        val pm = packageManager
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val candidates = pm.queryIntentActivities(launcherIntent, 0)
+        if (candidates.isEmpty()) return false to rawQuery
+
+        val ranked = candidates.mapNotNull { info ->
+            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+            val label = info.loadLabel(pm).toString()
+            val labelLow = label.lowercase()
+            val pkgLow = pkg.lowercase()
+            val score = when {
+                labelLow == query || pkgLow == query -> 100
+                labelLow.startsWith(query) -> 80
+                labelLow.contains(query) -> 60
+                pkgLow.contains(query) -> 40
+                else -> 0
+            }
+            if (score > 0) Triple(score, pkg, label.ifEmpty { pkg }) else null
+        }.maxByOrNull { it.first } ?: return false to rawQuery
+
+        val launch = pm.getLaunchIntentForPackage(ranked.second) ?: return false to ranked.third
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return runCatching {
+            startActivity(launch)
+            true to ranked.third
+        }.getOrDefault(false to ranked.third)
     }
 }
