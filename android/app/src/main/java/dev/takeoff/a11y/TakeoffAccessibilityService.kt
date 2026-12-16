@@ -20,6 +20,7 @@ import dev.takeoff.shared.tree.TreeDiff
 import dev.takeoff.shared.tree.UiBounds
 import dev.takeoff.shared.tree.UiNode
 import dev.takeoff.shared.tree.UiTreeSnapshot
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -236,6 +237,12 @@ class TakeoffAccessibilityService : AccessibilityService() {
     private var lastSnapshot: UiTreeSnapshot? = null
     private var overlayController: TakeoffOverlayController? = null
 
+    @Volatile
+    private var pendingSettleSignal: CompletableDeferred<String>? = null
+
+    @Volatile
+    private var expectedSettlePackage: String? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         overlayController = TakeoffOverlayController(this) {
@@ -261,9 +268,32 @@ class TakeoffAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        val eventType = event.eventType
+        if (eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) return
+
+        val eventPkg = event.packageName?.toString().orEmpty()
+        val isOwnApp = eventPkg == packageName
+        val isAgentRunning = AgentRuntimeRegistry.agentActive.value
+
+        // Never walk the Compose + IME tree on the UI thread while typing in Takeoff itself.
+        if (!isAgentRunning && (isOwnApp || eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)) {
+            return
+        }
+        if (isAgentRunning && isOwnApp && eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            return
+        }
+
+        val signal = pendingSettleSignal
+        if (signal != null && !signal.isCompleted && !isOwnApp) {
+            val targetPkg = expectedSettlePackage
+            if (targetPkg == null || eventPkg == targetPkg) {
+                signal.complete(eventPkg)
+            }
+        }
+
         debounceJob?.cancel()
         debounceJob = serviceScope.launch {
-            delay(150L)
+            delay(if (isAgentRunning) 120L else 400L)
             val snapshot = captureTreeSnapshot()
             val diff = TreeDiff.diff(lastSnapshot, snapshot)
             if (!diff.isEmpty) {
@@ -301,10 +331,14 @@ class TakeoffAccessibilityService : AccessibilityService() {
         var title = ""
 
         val allWindows = windows
-            .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            .filter {
+                it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                    it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }
             .sortedByDescending { it.layer }
 
         for (window in allWindows) {
+            if (collected.size >= MAX_COLLECTED_NODES) break
             val root = window.root ?: continue
             val rootPkg = root.packageName?.toString().orEmpty()
             if (topPkg.isEmpty() && rootPkg.isNotEmpty()) {
@@ -339,7 +373,7 @@ class TakeoffAccessibilityService : AccessibilityService() {
         refMap: MutableMap<Int, AccessibilityNodeInfo>,
         nextRef: Int,
     ): Int {
-        if (!node.isVisibleToUser) return nextRef
+        if (!node.isVisibleToUser || out.size >= MAX_COLLECTED_NODES) return nextRef
 
         var ref = nextRef
         val rect = Rect()
@@ -369,6 +403,7 @@ class TakeoffAccessibilityService : AccessibilityService() {
         }
 
         for (i in 0 until node.childCount) {
+            if (out.size >= MAX_COLLECTED_NODES) break
             val child = node.getChild(i) ?: continue
             ref = walkNode(child, out, refMap, ref)
         }
@@ -407,7 +442,7 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 Triple(
                     tapped,
                     if (tapped) "Tapped [$targetLabel]" else "Failed to tap [$targetLabel]",
-                    350L,
+                    220L,
                 )
             }
             is AgentAction.SetText -> {
@@ -415,7 +450,7 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 Triple(
                     entered,
                     if (entered) "Entered text on ref ${action.ref}" else "Failed to enter text on ref ${action.ref}",
-                    300L,
+                    150L,
                 )
             }
             is AgentAction.Scroll -> {
@@ -424,18 +459,18 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 Triple(
                     scrolled,
                     if (scrolled) "Scrolled ${action.direction.name}" else "Scroll failed",
-                    350L,
+                    220L,
                 )
             }
             AgentAction.Back -> {
                 val backed = performGlobalAction(GLOBAL_ACTION_BACK)
                 AgentRuntimeRegistry.appendLog("Navigate Back", "Executor", isLocal = true)
-                Triple(backed, if (backed) "Navigated back" else "Back action failed", 350L)
+                Triple(backed, if (backed) "Navigated back" else "Back action failed", 220L)
             }
             AgentAction.Home -> {
                 val homed = performGlobalAction(GLOBAL_ACTION_HOME)
                 AgentRuntimeRegistry.appendLog("Navigate Home", "Executor", isLocal = true)
-                Triple(homed, if (homed) "Navigated to Home screen" else "Home action failed", 450L)
+                Triple(homed, if (homed) "Navigated to Home screen" else "Home action failed", 280L)
             }
             is AgentAction.OpenApp -> {
                 val outcome = InstalledAppsHelper.launchByQuery(this@TakeoffAccessibilityService, action.query)
@@ -449,7 +484,7 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 Triple(
                     outcome.success,
                     outcome.message,
-                    if (outcome.success) 650L else 0L,
+                    if (outcome.success) 380L else 0L,
                 )
             }
             is AgentAction.Wait -> {
@@ -469,7 +504,10 @@ class TakeoffAccessibilityService : AccessibilityService() {
         }
 
         if (settleDelayMs > 0L) {
-            delay(settleDelayMs)
+            awaitScreenSettle(
+                maxWaitMs = settleDelayMs,
+                expectedPackage = if (action is AgentAction.OpenApp) matchedPkg else null,
+            )
         }
         val settled = captureTreeSnapshot()
         lastSnapshot = settled
@@ -481,6 +519,23 @@ class TakeoffAccessibilityService : AccessibilityService() {
             matchedPackage = matchedPkg,
             appSuggestions = suggestions,
         )
+    }
+
+    private suspend fun awaitScreenSettle(maxWaitMs: Long, expectedPackage: String?) {
+        val signal = CompletableDeferred<String>()
+        expectedSettlePackage = expectedPackage
+        pendingSettleSignal = signal
+        try {
+            val changed = withTimeoutOrNull(maxWaitMs) { signal.await() }
+            if (changed != null) {
+                delay(50L)
+            }
+        } finally {
+            if (pendingSettleSignal === signal) {
+                pendingSettleSignal = null
+                expectedSettlePackage = null
+            }
+        }
     }
 
     private suspend fun dispatchTap(ref: Int, snapshot: UiTreeSnapshot): Boolean {
@@ -595,5 +650,9 @@ class TakeoffAccessibilityService : AccessibilityService() {
                 }
             }
         } ?: false
+    }
+
+    companion object {
+        private const val MAX_COLLECTED_NODES = 160
     }
 }

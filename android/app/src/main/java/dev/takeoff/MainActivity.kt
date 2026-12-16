@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
                                     actionLogs = actionLogs,
                                     onToggleAgent = { toggleAgentLoop(agentActive) },
                                     onSendCommand = { command -> controller.sendTextCommand(command) },
+                                    onClearLogs = { AgentRuntimeRegistry.clearLogs() },
                                     onOpenSetup = { backStack.add(TakeoffRoute.Setup) },
                                     onOpenSettings = { backStack.add(TakeoffRoute.Settings) },
                                 )

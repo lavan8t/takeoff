@@ -10,10 +10,14 @@ import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import dev.takeoff.shared.apps.AppMatcher
 import dev.takeoff.shared.apps.InstalledApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 data class AppLaunchOutcome(
     val success: Boolean,
@@ -23,7 +27,27 @@ data class AppLaunchOutcome(
 )
 
 object InstalledAppsHelper {
-    fun queryLaunchableApps(context: Context): List<InstalledApp> {
+    private const val CACHE_TTL_MS = 60_000L
+
+    @Volatile
+    private var cachedApps: List<InstalledApp>? = null
+
+    @Volatile
+    private var cachedAtElapsedMs: Long = 0L
+
+    fun warmCacheAsync(context: Context) {
+        val appCtx = context.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            queryLaunchableApps(appCtx, forceRefresh = true)
+        }
+    }
+
+    fun queryLaunchableApps(context: Context, forceRefresh: Boolean = false): List<InstalledApp> {
+        val now = SystemClock.elapsedRealtime()
+        val current = cachedApps
+        if (!forceRefresh && current != null && (now - cachedAtElapsedMs) < CACHE_TTL_MS) {
+            return current
+        }
         val pm = context.packageManager
         val seen = LinkedHashMap<String, InstalledApp>()
 
@@ -84,11 +108,17 @@ object InstalledAppsHelper {
             knownPackages += pkg
         }
 
-        return seen.values.sortedBy { it.label.lowercase() }
+        val sorted = seen.values.sortedBy { it.label.lowercase() }
+        cachedApps = sorted
+        cachedAtElapsedMs = SystemClock.elapsedRealtime()
+        return sorted
     }
 
     fun launchByQuery(context: Context, rawQuery: String): AppLaunchOutcome {
-        val apps = queryLaunchableApps(context)
+        var apps = queryLaunchableApps(context)
+        if (apps.isEmpty()) {
+            apps = queryLaunchableApps(context, forceRefresh = true)
+        }
         if (apps.isEmpty()) {
             return AppLaunchOutcome(
                 success = false,
@@ -98,7 +128,11 @@ object InstalledAppsHelper {
             )
         }
 
-        val match = AppMatcher.match(rawQuery, apps)
+        var match = AppMatcher.match(rawQuery, apps)
+        if (match.best == null && (SystemClock.elapsedRealtime() - cachedAtElapsedMs) > 5_000L) {
+            apps = queryLaunchableApps(context, forceRefresh = true)
+            match = AppMatcher.match(rawQuery, apps)
+        }
         val target = match.best ?: return AppLaunchOutcome(
             success = false,
             matchedApp = null,

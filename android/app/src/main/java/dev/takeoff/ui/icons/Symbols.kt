@@ -402,4 +402,56 @@ object Symbols {
             }
         }
     }
+
+    val Add: ImageVector by lazy {
+        symbol("Add") {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(18.3f, 21.7f)
+                horizontalLineTo(8.2f)
+                verticalLineTo(18.3f)
+                horizontalLineTo(18.3f)
+                verticalLineTo(8.2f)
+                horizontalLineTo(21.7f)
+                verticalLineTo(18.3f)
+                horizontalLineTo(31.8f)
+                verticalLineTo(21.7f)
+                horizontalLineTo(21.7f)
+                verticalLineTo(31.8f)
+                horizontalLineTo(18.3f)
+                close()
+            }
+        }
+    }
+
+    val GraphicEq: ImageVector by lazy {
+        symbol("GraphicEq") {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(11.7f, 28.3f)
+                verticalLineTo(11.7f)
+                horizontalLineTo(15f)
+                verticalLineTo(28.3f)
+                close()
+                moveTo(18.3f, 33.3f)
+                verticalLineTo(6.7f)
+                horizontalLineTo(21.7f)
+                verticalLineTo(33.3f)
+                close()
+                moveTo(5f, 23.3f)
+                verticalLineTo(16.7f)
+                horizontalLineTo(8.3f)
+                verticalLineTo(23.3f)
+                close()
+                moveTo(25f, 28.3f)
+                verticalLineTo(11.7f)
+                horizontalLineTo(28.3f)
+                verticalLineTo(28.3f)
+                close()
+                moveTo(31.7f, 23.3f)
+                verticalLineTo(16.7f)
+                horizontalLineTo(35f)
+                verticalLineTo(23.3f)
+                close()
+            }
+        }
+    }
 }

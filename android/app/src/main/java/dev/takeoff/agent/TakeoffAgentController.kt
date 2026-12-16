@@ -75,10 +75,18 @@ class TakeoffAgentController(
             AgentRuntimeRegistry.setError(null)
             AgentRuntimeRegistry.setStatusText("Thinking")
             AgentRuntimeRegistry.appendLog(cleaned, "Text", isLocal = false, role = ChatRole.USER)
-            liveClient.sendTextPrompt(cleaned)
+            liveClient.sendTextPrompt(buildPromptWithScreenContext(cleaned))
             return
         }
         startSession(withVoice = false, initialTextPrompt = cleaned)
+    }
+
+    private fun buildPromptWithScreenContext(cleaned: String): String {
+        val snap = AgentRuntimeRegistry.latestSnapshot.value
+        if (snap != null && snap.packageName.isNotEmpty() && snap.packageName != appContext.packageName) {
+            return "$cleaned\n\n${snap.toUntrustedPromptBlock(limit = 25)}"
+        }
+        return cleaned
     }
 
     private fun startSession(withVoice: Boolean, initialTextPrompt: String?) {
@@ -144,7 +152,7 @@ class TakeoffAgentController(
                         }
                         if (!initialTextPrompt.isNullOrBlank()) {
                             AgentRuntimeRegistry.appendLog(initialTextPrompt, "Text", isLocal = false, role = ChatRole.USER)
-                            liveClient.sendTextPrompt(initialTextPrompt)
+                            liveClient.sendTextPrompt(buildPromptWithScreenContext(initialTextPrompt))
                         }
                     }
                 }
@@ -263,7 +271,7 @@ class TakeoffAgentController(
                 .put("ok", true)
                 .put("package_name", snapshot.packageName)
                 .put("window_title", snapshot.windowTitle)
-                .put("ui_tree", snapshot.toUntrustedPromptBlock(limit = 30))
+                .put("ui_tree", snapshot.toUntrustedPromptBlock(limit = 25))
             liveClient.sendToolResponse(callId, name, output)
             return
         }
@@ -308,7 +316,7 @@ class TakeoffAgentController(
             .put("ok", result.success)
             .put("message", result.message)
             .put("stuck_loop_detected", stuck)
-            .put("ui_tree", result.snapshot.toUntrustedPromptBlock(limit = 30))
+            .put("ui_tree", result.snapshot.toUntrustedPromptBlock(limit = 25))
 
         if (!result.matchedPackage.isNullOrEmpty()) {
             output.put("launched_package", result.matchedPackage)
@@ -331,7 +339,7 @@ class TakeoffAgentController(
         if (action is AgentAction.Done) {
             delayedStopJob?.cancel()
             delayedStopJob = scope.launch {
-                delay(4500L)
+                delay(2500L)
                 stopSession(reason = "Task completed")
             }
         }

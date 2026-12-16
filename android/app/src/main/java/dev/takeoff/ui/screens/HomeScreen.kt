@@ -1,6 +1,10 @@
 package dev.takeoff.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,20 +27,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,15 +51,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.takeoff.a11y.ActionLogEntry
 import dev.takeoff.a11y.ChatRole
 import dev.takeoff.shared.tree.UiTreeSnapshot
-import dev.takeoff.ui.components.FilterButtonGroup
 import dev.takeoff.ui.components.HapticTier
 import dev.takeoff.ui.components.TakeoffAppBarTitle
 import dev.takeoff.ui.components.TakeoffDropdownMenu
@@ -65,7 +74,6 @@ import dev.takeoff.ui.icons.Symbols
 import dev.takeoff.ui.theme.Dimens
 import dev.takeoff.ui.theme.LocalTakeoffTextStyles
 import dev.takeoff.ui.theme.TakeoffMotion
-import dev.takeoff.ui.theme.getGroupedItemShape
 import dev.takeoff.ui.theme.takeoffStatusColors
 import dev.takeoff.util.TakeoffDateFormatter
 
@@ -86,17 +94,16 @@ fun HomeScreen(
     actionLogs: List<ActionLogEntry>,
     onToggleAgent: () -> Unit,
     onSendCommand: (String) -> Unit,
+    onClearLogs: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val listState = rememberLazyListState()
     var menuExpanded by remember { mutableStateOf(false) }
     var filterMode by remember { mutableStateOf(AgentFilterMode.ALL) }
-    var commandDraft by remember { mutableStateOf("") }
 
     val filteredLogs = remember(actionLogs, filterMode) {
         when (filterMode) {
@@ -109,183 +116,129 @@ fun HomeScreen(
     val latestMessageFingerprint = filteredLogs.lastOrNull()?.let { "${it.id}:${it.summary.length}" }
     LaunchedEffect(filteredLogs.size, latestMessageFingerprint) {
         if (filteredLogs.isNotEmpty()) {
-            // Scroll to the last item (header + status_hero + filter_bar + filteredLogs)
-            val targetIndex = 2 + filteredLogs.size
-            listState.animateScrollToItem(targetIndex)
+            listState.animateScrollToItem(filteredLogs.lastIndex)
         }
     }
+
+    val ambientColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
 
     Surface(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    start = Dimens.space16,
-                    end = Dimens.space16,
-                    top = statusBarTop + Dimens.space8,
-                    bottom = Dimens.space16,
-                ),
-                verticalArrangement = Arrangement.spacedBy(Dimens.space8),
-            ) {
-                item(key = "header") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = Dimens.space4),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TakeoffAppBarTitle(
-                            title = "Takeoff",
-                            modifier = Modifier.weight(1f),
-                        )
-                        Box {
-                            TakeoffOverflowButton(onClick = { menuExpanded = true })
-                            TakeoffDropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false },
-                            ) {
-                                TakeoffMenuItem(
-                                    text = "Device setup",
-                                    onClick = {
-                                        menuExpanded = false
-                                        onOpenSetup()
-                                    },
-                                    leadingIcon = {
-                                        Icon(Symbols.AccessibilityNew, contentDescription = null)
-                                    },
-                                )
-                                TakeoffMenuItem(
-                                    text = "Settings",
-                                    onClick = {
-                                        menuExpanded = false
-                                        onOpenSettings()
-                                    },
-                                    leadingIcon = {
-                                        Icon(Symbols.Settings, contentDescription = null)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item(key = "status_hero") {
-                    val statusColors = MaterialTheme.takeoffStatusColors
-                    val containerColor by animateColorAsState(
-                        targetValue = when {
-                            lastError != null -> MaterialTheme.colorScheme.errorContainer
-                            agentActive -> statusColors.localStepContainer
-                            serviceConnected && hasApiKey -> statusColors.readyContainer
-                            else -> statusColors.warningContainer
-                        },
-                        animationSpec = TakeoffMotion.effects(),
-                        label = "hero_container",
-                    )
-                    val contentColor by animateColorAsState(
-                        targetValue = when {
-                            lastError != null -> MaterialTheme.colorScheme.onErrorContainer
-                            agentActive -> statusColors.onLocalStepContainer
-                            serviceConnected && hasApiKey -> statusColors.onReadyContainer
-                            else -> statusColors.onWarningContainer
-                        },
-                        animationSpec = TakeoffMotion.effects(),
-                        label = "hero_content",
-                    )
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.extraLarge,
-                        colors = CardDefaults.cardColors(
-                            containerColor = containerColor,
-                            contentColor = contentColor,
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Transparent,
+                            0.55f to Color.Transparent,
+                            1.0f to ambientColor,
                         ),
-                    ) {
-                        Column(modifier = Modifier.padding(Dimens.space20)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Dimens.space8),
-                            ) {
-                                Icon(
-                                    imageVector = if (serviceConnected) Symbols.Shield else Symbols.AccessibilityNew,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Text(
-                                    text = when {
-                                        lastError != null -> "Attention needed"
-                                        agentActive -> "Live loop: $statusText"
-                                        !serviceConnected -> "Accessibility setup required"
-                                        !hasApiKey -> "Gemini API key required"
-                                        else -> "Ready"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
+                    ),
+                ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                TopHeaderBar(
+                    serviceConnected = serviceConnected,
+                    agentActive = agentActive,
+                    hasApiKey = hasApiKey,
+                    statusText = statusText,
+                    lastError = lastError,
+                    hasLogs = actionLogs.isNotEmpty(),
+                    menuExpanded = menuExpanded,
+                    onMenuExpandedChange = { menuExpanded = it },
+                    onOpenSetup = onOpenSetup,
+                    onOpenSettings = onOpenSettings,
+                    onClearLogs = onClearLogs,
+                    topInset = statusBarTop,
+                )
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    if (filteredLogs.isEmpty()) {
+                        EmptyGreetingCenter(
+                            serviceConnected = serviceConnected,
+                            hasApiKey = hasApiKey,
+                            lastError = lastError,
+                            latestSnapshot = latestSnapshot,
+                            onOpenSetup = onOpenSetup,
+                            onOpenSettings = onOpenSettings,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = Dimens.space16,
+                                end = Dimens.space16,
+                                top = Dimens.space8,
+                                bottom = Dimens.space16,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(Dimens.space10),
+                        ) {
+                            if (lastError != null || !serviceConnected || !hasApiKey) {
+                                item(key = "inline_banner") {
+                                    InlineAttentionBanner(
+                                        serviceConnected = serviceConnected,
+                                        hasApiKey = hasApiKey,
+                                        lastError = lastError,
+                                        onOpenSetup = onOpenSetup,
+                                        onOpenSettings = onOpenSettings,
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.height(Dimens.space8))
-                            val nodeCount = latestSnapshot?.nodes?.size ?: 0
-                            val pkg = latestSnapshot?.packageName?.ifEmpty { "Waiting for window" } ?: "Waiting for window"
-                            Text(
-                                text = "$nodeCount nodes",
-                                style = LocalTakeoffTextStyles.current.displayXl,
-                            )
-                            Spacer(modifier = Modifier.height(Dimens.space4))
-                            Text(
-                                text = lastError ?: pkg,
-                                style = if (lastError != null) {
-                                    MaterialTheme.typography.bodyMedium
-                                } else {
-                                    LocalTakeoffTextStyles.current.mono
-                                },
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(Dimens.space12))
-                            Row(horizontalArrangement = Arrangement.spacedBy(Dimens.space8)) {
-                                if (!serviceConnected) {
-                                    val setupInteraction = rememberTactileInteractionSource(HapticTier.Standard)
-                                    FilledTonalButton(
-                                        onClick = onOpenSetup,
-                                        shapes = ButtonDefaults.shapes(),
-                                        interactionSource = setupInteraction,
-                                    ) {
-                                        Text("Open Setup")
-                                    }
+
+                            items(
+                                items = filteredLogs,
+                                key = { it.id },
+                            ) { entry ->
+                                val timeText = remember(entry.id, entry.timestampMs) {
+                                    TakeoffDateFormatter.formatTimestamp(entry.timestampMs, context)
                                 }
-                                if (!hasApiKey) {
-                                    val keyInteraction = rememberTactileInteractionSource(HapticTier.Standard)
-                                    FilledTonalButton(
-                                        onClick = onOpenSettings,
-                                        shapes = ButtonDefaults.shapes(),
-                                        interactionSource = keyInteraction,
-                                    ) {
-                                        Text("Add API Key")
-                                    }
-                                }
-                                if (serviceConnected && hasApiKey) {
-                                    val toggleInteraction = rememberTactileInteractionSource(HapticTier.Heavy)
-                                    Button(
-                                        onClick = onToggleAgent,
-                                        shapes = ButtonDefaults.shapesFor(ButtonDefaults.MediumContainerHeight),
-                                        interactionSource = toggleInteraction,
-                                    ) {
-                                        Icon(
-                                            imageVector = if (agentActive) Symbols.Stop else Symbols.PlayArrow,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
+                                when (entry.role) {
+                                    ChatRole.USER -> {
+                                        UserChatBubble(
+                                            text = entry.summary,
+                                            meta = if (entry.isStreaming) "Speaking..." else "${entry.source} at $timeText",
+                                            modifier = Modifier.animateItem(
+                                                fadeInSpec = TakeoffMotion.fastEffects(),
+                                                placementSpec = TakeoffMotion.spatial(),
+                                                fadeOutSpec = TakeoffMotion.fastEffects(),
+                                            ),
                                         )
-                                        Spacer(modifier = Modifier.width(Dimens.space8))
-                                        Text(if (agentActive) "Stop Agent" else "Start Voice")
+                                    }
+                                    ChatRole.MODEL -> {
+                                        ModelChatBubble(
+                                            text = entry.summary,
+                                            meta = if (entry.isStreaming) "Takeoff is speaking..." else "Takeoff at $timeText",
+                                            modifier = Modifier.animateItem(
+                                                fadeInSpec = TakeoffMotion.fastEffects(),
+                                                placementSpec = TakeoffMotion.spatial(),
+                                                fadeOutSpec = TakeoffMotion.fastEffects(),
+                                            ),
+                                        )
+                                    }
+                                    ChatRole.ACTION, ChatRole.SYSTEM -> {
+                                        ActionEventPill(
+                                            entry = entry,
+                                            timeText = timeText,
+                                            modifier = Modifier.animateItem(
+                                                fadeInSpec = TakeoffMotion.fastEffects(),
+                                                placementSpec = TakeoffMotion.spatial(),
+                                                fadeOutSpec = TakeoffMotion.fastEffects(),
+                                            ),
+                                        )
                                     }
                                 }
                             }
@@ -293,98 +246,522 @@ fun HomeScreen(
                     }
                 }
 
-                item(key = "filter_bar") {
-                    FilterButtonGroup(
-                        options = AgentFilterMode.entries,
-                        selectedOption = filterMode,
-                        labelProvider = { it.label },
-                        onOptionSelected = { filterMode = it },
+                CenteredModePillRow(
+                    selectedMode = filterMode,
+                    onSelectMode = { filterMode = it },
+                )
+
+                BottomComposerBar(
+                    serviceConnected = serviceConnected,
+                    hasApiKey = hasApiKey,
+                    agentActive = agentActive,
+                    onSendCommand = onSendCommand,
+                    onOpenSetup = onOpenSetup,
+                    onMicClick = {
+                        when {
+                            agentActive -> onToggleAgent()
+                            !serviceConnected -> onOpenSetup()
+                            !hasApiKey -> onOpenSettings()
+                            else -> onToggleAgent()
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopHeaderBar(
+    serviceConnected: Boolean,
+    agentActive: Boolean,
+    hasApiKey: Boolean,
+    statusText: String,
+    lastError: String?,
+    hasLogs: Boolean,
+    menuExpanded: Boolean,
+    onMenuExpandedChange: (Boolean) -> Unit,
+    onOpenSetup: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onClearLogs: () -> Unit,
+    topInset: androidx.compose.ui.unit.Dp,
+) {
+    val statusColors = MaterialTheme.takeoffStatusColors
+    val pillContainer by animateColorAsState(
+        targetValue = when {
+            lastError != null -> MaterialTheme.colorScheme.errorContainer
+            agentActive -> statusColors.localStepContainer
+            serviceConnected && hasApiKey -> MaterialTheme.colorScheme.surfaceContainerHigh
+            else -> statusColors.warningContainer
+        },
+        animationSpec = TakeoffMotion.effects(),
+        label = "header_pill_container",
+    )
+    val pillContent by animateColorAsState(
+        targetValue = when {
+            lastError != null -> MaterialTheme.colorScheme.onErrorContainer
+            agentActive -> statusColors.onLocalStepContainer
+            serviceConnected && hasApiKey -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> statusColors.onWarningContainer
+        },
+        animationSpec = TakeoffMotion.effects(),
+        label = "header_pill_content",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = Dimens.space16,
+                end = Dimens.space8,
+                top = topInset + Dimens.space8,
+                bottom = Dimens.space4,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TakeoffAppBarTitle(
+            title = "Takeoff",
+            compact = true,
+        )
+        Spacer(modifier = Modifier.width(Dimens.space10))
+        Surface(
+            shape = CircleShape,
+            color = pillContainer,
+            contentColor = pillContent,
+        ) {
+            Text(
+                text = when {
+                    lastError != null -> "Error"
+                    agentActive -> statusText
+                    !serviceConnected -> "Setup"
+                    !hasApiKey -> "No Key"
+                    else -> "Ready"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = Dimens.space10, vertical = Dimens.space4),
+            )
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        Box {
+            TakeoffOverflowButton(onClick = { onMenuExpandedChange(true) })
+            TakeoffDropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { onMenuExpandedChange(false) },
+            ) {
+                TakeoffMenuItem(
+                    text = "Device setup",
+                    onClick = {
+                        onMenuExpandedChange(false)
+                        onOpenSetup()
+                    },
+                    leadingIcon = {
+                        Icon(Symbols.AccessibilityNew, contentDescription = null)
+                    },
+                )
+                TakeoffMenuItem(
+                    text = "Settings",
+                    onClick = {
+                        onMenuExpandedChange(false)
+                        onOpenSettings()
+                    },
+                    leadingIcon = {
+                        Icon(Symbols.Settings, contentDescription = null)
+                    },
+                )
+                if (hasLogs) {
+                    TakeoffMenuItem(
+                        text = "Clear chat",
+                        onClick = {
+                            onMenuExpandedChange(false)
+                            onClearLogs()
+                        },
+                        leadingIcon = {
+                            Icon(Symbols.Refresh, contentDescription = null)
+                        },
                     )
                 }
+            }
+        }
+    }
+}
 
-                if (filteredLogs.isEmpty()) {
-                    item(key = "empty_logs") {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = getGroupedItemShape(0, 1),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        ) {
-                            Text(
-                                text = "Speak or type a command below to start a conversation.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(Dimens.space16),
-                            )
-                        }
-                    }
+@Composable
+private fun EmptyGreetingCenter(
+    serviceConnected: Boolean,
+    hasApiKey: Boolean,
+    lastError: String?,
+    latestSnapshot: UiTreeSnapshot?,
+    onOpenSetup: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = Dimens.space24),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Dimens.space12),
+    ) {
+        Surface(
+            modifier = Modifier.size(52.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = if (lastError != null) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.primaryContainer
+            },
+            contentColor = if (lastError != null) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (serviceConnected) Symbols.Bolt else Symbols.AccessibilityNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
+
+        Text(
+            text = when {
+                lastError != null -> "Something went wrong"
+                !serviceConnected -> "Enable Takeoff access"
+                !hasApiKey -> "Add your Gemini key"
+                else -> "What should Takeoff do?"
+            },
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+
+        val subtitle = when {
+            lastError != null -> lastError
+            !serviceConnected -> "Grant Accessibility and overlay permissions in Setup to launch and control any app."
+            !hasApiKey -> "Save your Gemini API key in Settings to start live voice and text control."
+            else -> {
+                val pkg = latestSnapshot?.packageName?.takeIf { it.isNotEmpty() }
+                if (pkg != null) {
+                    "Speak or type any command below"
                 } else {
-                    items(
-                        items = filteredLogs,
-                        key = { it.id },
-                    ) { entry ->
-                        val timeText = TakeoffDateFormatter.formatTimestamp(entry.timestampMs, context)
-                        when (entry.role) {
-                            ChatRole.USER -> {
-                                UserChatBubble(
-                                    text = entry.summary,
-                                    meta = if (entry.isStreaming) "Speaking..." else "${entry.source} at $timeText",
-                                    modifier = Modifier.animateItem(
-                                        fadeInSpec = TakeoffMotion.fastEffects(),
-                                        placementSpec = TakeoffMotion.spatial(),
-                                        fadeOutSpec = TakeoffMotion.fastEffects(),
-                                    ),
-                                )
-                            }
-                            ChatRole.MODEL -> {
-                                ModelChatBubble(
-                                    text = entry.summary,
-                                    meta = if (entry.isStreaming) "Takeoff is speaking..." else "Takeoff at $timeText",
-                                    modifier = Modifier.animateItem(
-                                        fadeInSpec = TakeoffMotion.fastEffects(),
-                                        placementSpec = TakeoffMotion.spatial(),
-                                        fadeOutSpec = TakeoffMotion.fastEffects(),
-                                    ),
-                                )
-                            }
-                            ChatRole.ACTION, ChatRole.SYSTEM -> {
-                                ActionEventPill(
-                                    entry = entry,
-                                    timeText = timeText,
-                                    modifier = Modifier.animateItem(
-                                        fadeInSpec = TakeoffMotion.fastEffects(),
-                                        placementSpec = TakeoffMotion.spatial(),
-                                        fadeOutSpec = TakeoffMotion.fastEffects(),
-                                    ),
-                                )
-                            }
-                        }
+                    "Speak or type any command below"
+                }
+            }
+        }
+
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (lastError != null) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 320.dp),
+        )
+
+        if (!serviceConnected || !hasApiKey) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Dimens.space8),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!serviceConnected) {
+                    val setupInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                    FilledTonalButton(
+                        onClick = onOpenSetup,
+                        shapes = ButtonDefaults.shapes(),
+                        interactionSource = setupInteraction,
+                    ) {
+                        Text("Open Setup")
+                    }
+                }
+                if (!hasApiKey) {
+                    val keyInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                    FilledTonalButton(
+                        onClick = onOpenSettings,
+                        shapes = ButtonDefaults.shapes(),
+                        interactionSource = keyInteraction,
+                    ) {
+                        Text("Add API Key")
                     }
                 }
             }
+        }
+    }
+}
 
-            BottomComposerBar(
-                serviceConnected = serviceConnected,
-                hasApiKey = hasApiKey,
-                agentActive = agentActive,
-                commandDraft = commandDraft,
-                onCommandDraftChange = { commandDraft = it },
-                onSend = {
-                    val text = commandDraft.trim()
-                    if (text.isNotEmpty()) {
-                        onSendCommand(text)
-                        commandDraft = ""
-                        focusManager.clearFocus()
-                    }
-                },
-                onMicClick = {
-                    when {
-                        agentActive -> onToggleAgent()
-                        !serviceConnected -> onOpenSetup()
-                        !hasApiKey -> onOpenSettings()
-                        else -> onToggleAgent()
-                    }
-                },
+@Composable
+private fun InlineAttentionBanner(
+    serviceConnected: Boolean,
+    hasApiKey: Boolean,
+    lastError: String?,
+    onOpenSetup: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = if (lastError != null) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.takeoffStatusColors.warningContainer
+        },
+        contentColor = if (lastError != null) {
+            MaterialTheme.colorScheme.onErrorContainer
+        } else {
+            MaterialTheme.takeoffStatusColors.onWarningContainer
+        },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = Dimens.space14, vertical = Dimens.space10),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Dimens.space10),
+        ) {
+            Text(
+                text = lastError ?: if (!serviceConnected) "Accessibility service disconnected" else "Gemini API key missing",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
+            if (!serviceConnected || !hasApiKey) {
+                val interaction = rememberTactileInteractionSource(HapticTier.Standard)
+                FilledTonalButton(
+                    onClick = if (!serviceConnected) onOpenSetup else onOpenSettings,
+                    shapes = ButtonDefaults.shapes(),
+                    interactionSource = interaction,
+                ) {
+                    Text(if (!serviceConnected) "Setup" else "Settings")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CenteredModePillRow(
+    selectedMode: AgentFilterMode,
+    onSelectMode: (AgentFilterMode) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = Dimens.space4, bottom = Dimens.space6),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Dimens.space4),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AgentFilterMode.entries.forEach { mode ->
+                val selected = mode == selectedMode
+                val bg by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = TakeoffMotion.fastEffects(),
+                    label = "mode_pill_bg",
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    animationSpec = TakeoffMotion.fastEffects(),
+                    label = "mode_pill_fg",
+                )
+                val interaction = rememberTactileInteractionSource(HapticTier.Subtle)
+                Surface(
+                    onClick = { onSelectMode(mode) },
+                    interactionSource = interaction,
+                    shape = CircleShape,
+                    color = bg,
+                    contentColor = fg,
+                    tonalElevation = if (selected) 2.dp else 0.dp,
+                ) {
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = Dimens.space16, vertical = Dimens.space6),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomComposerBar(
+    serviceConnected: Boolean,
+    hasApiKey: Boolean,
+    agentActive: Boolean,
+    onSendCommand: (String) -> Unit,
+    onOpenSetup: () -> Unit,
+    onMicClick: () -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    val textFieldState = rememberTextFieldState()
+    val hasDraft = textFieldState.text.isNotBlank()
+    val canType = serviceConnected && hasApiKey
+
+    fun submitDraft() {
+        val text = textFieldState.text.toString().trim()
+        if (text.isNotEmpty()) {
+            onSendCommand(text)
+            textFieldState.clearText()
+            focusManager.clearFocus()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = Dimens.space16,
+                end = Dimens.space16,
+                top = Dimens.space2,
+                bottom = Dimens.space12,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 68.dp),
+            shape = RoundedCornerShape(34.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 6.dp,
+            shadowElevation = 12.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Dimens.space10, vertical = Dimens.space10),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Dimens.space8),
+            ) {
+                val setupInteraction = rememberTactileInteractionSource(HapticTier.Subtle)
+                IconButton(
+                    onClick = onOpenSetup,
+                    shapes = IconButtonDefaults.shapes(),
+                    interactionSource = setupInteraction,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Symbols.Add,
+                        contentDescription = "Device setup",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = Dimens.space4),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (textFieldState.text.isEmpty()) {
+                        Text(
+                            text = when {
+                                !serviceConnected -> "Enable Accessibility first"
+                                !hasApiKey -> "Add API key in Settings"
+                                else -> "Ask Takeoff"
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        state = textFieldState,
+                        enabled = canType,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Send,
+                        ),
+                        onKeyboardAction = { submitDraft() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = hasDraft && canType,
+                    enter = fadeIn(TakeoffMotion.fastEffects()),
+                    exit = fadeOut(TakeoffMotion.fastEffects()),
+                ) {
+                    val sendInteraction = rememberTactileInteractionSource(HapticTier.Standard)
+                    FilledIconButton(
+                        onClick = { submitDraft() },
+                        shapes = IconButtonDefaults.shapes(),
+                        interactionSource = sendInteraction,
+                        modifier = Modifier.size(46.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Symbols.Send,
+                            contentDescription = "Send command",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                val voiceInteraction = rememberTactileInteractionSource(HapticTier.Heavy)
+                val voiceContainer by animateColorAsState(
+                    targetValue = if (agentActive) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    animationSpec = TakeoffMotion.fastEffects(),
+                    label = "voice_btn_container",
+                )
+                val voiceContent by animateColorAsState(
+                    targetValue = if (agentActive) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimary
+                    },
+                    animationSpec = TakeoffMotion.fastEffects(),
+                    label = "voice_btn_content",
+                )
+
+                Surface(
+                    onClick = onMicClick,
+                    interactionSource = voiceInteraction,
+                    shape = CircleShape,
+                    color = voiceContainer,
+                    contentColor = voiceContent,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (agentActive) Symbols.Stop else Symbols.GraphicEq,
+                            contentDescription = if (agentActive) "Stop listening" else "Start live voice",
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -501,92 +878,6 @@ private fun ActionEventPill(
                     text = timeText,
                     style = LocalTakeoffTextStyles.current.caption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BottomComposerBar(
-    serviceConnected: Boolean,
-    hasApiKey: Boolean,
-    agentActive: Boolean,
-    commandDraft: String,
-    onCommandDraftChange: (String) -> Unit,
-    onSend: () -> Unit,
-    onMicClick: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Dimens.space12, vertical = Dimens.space8),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Dimens.space8),
-        ) {
-            if (serviceConnected && hasApiKey) {
-                OutlinedTextField(
-                    value = commandDraft,
-                    onValueChange = onCommandDraftChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Ask Takeoff to do something...") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.extraLarge,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { onSend() }),
-                    trailingIcon = {
-                        if (commandDraft.isNotBlank()) {
-                            val sendInteraction = rememberTactileInteractionSource(HapticTier.Standard)
-                            IconButton(
-                                onClick = onSend,
-                                shapes = IconButtonDefaults.shapes(),
-                                interactionSource = sendInteraction,
-                            ) {
-                                Icon(
-                                    imageVector = Symbols.Send,
-                                    contentDescription = "Send command",
-                                )
-                            }
-                        }
-                    },
-                )
-            } else {
-                Text(
-                    text = if (!serviceConnected) {
-                        "Enable Accessibility Service to begin"
-                    } else {
-                        "Add your Gemini API key in Settings"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = Dimens.space8),
-                )
-            }
-
-            val fabInteraction = rememberTactileInteractionSource(HapticTier.Heavy)
-            FloatingActionButton(
-                onClick = onMicClick,
-                interactionSource = fabInteraction,
-                containerColor = if (agentActive) {
-                    MaterialTheme.colorScheme.errorContainer
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer
-                },
-                contentColor = if (agentActive) {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                },
-            ) {
-                Icon(
-                    imageVector = if (agentActive) Symbols.Stop else Symbols.Mic,
-                    contentDescription = if (agentActive) "Stop listening" else "Start listening",
                 )
             }
         }

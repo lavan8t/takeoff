@@ -163,7 +163,7 @@ fun SetupScreen(
                 completed = indexedAppCount > 0,
                 actionLabel = "Refresh",
                 onAction = {
-                    indexedAppCount = InstalledAppsHelper.queryLaunchableApps(context).size
+                    indexedAppCount = InstalledAppsHelper.queryLaunchableApps(context, forceRefresh = true).size
                 },
             ),
         )
