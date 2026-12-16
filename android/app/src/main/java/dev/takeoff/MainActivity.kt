@@ -17,12 +17,15 @@ import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.navigation3.runtime.NavEntry
+import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.NavDisplay
 import dev.takeoff.a11y.AgentRuntimeRegistry
 import dev.takeoff.a11y.InstalledAppsHelper
+import dev.takeoff.ui.animation.TakeoffPageTransitions
 import dev.takeoff.ui.screens.HomeScreen
 import dev.takeoff.ui.screens.SettingsScreen
 import dev.takeoff.ui.screens.SetupScreen
+import dev.takeoff.ui.theme.TakeoffMotion
 import dev.takeoff.ui.theme.TakeoffTheme
 
 sealed interface TakeoffRoute {
@@ -90,9 +93,31 @@ class MainActivity : ComponentActivity() {
                 accentPreset = accentPreset,
                 usePureBlack = usePureBlack,
             ) {
+                val reducedMotion = TakeoffMotion.rememberReducedMotion()
                 NavDisplay(
                     backStack = backStack,
                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
+                    transitionSpec = {
+                        if (reducedMotion) {
+                            TakeoffPageTransitions.fade<Scene<TakeoffRoute>>().invoke(this)
+                        } else {
+                            TakeoffPageTransitions.push<Scene<TakeoffRoute>>().invoke(this)
+                        }
+                    },
+                    popTransitionSpec = {
+                        if (reducedMotion) {
+                            TakeoffPageTransitions.fade<Scene<TakeoffRoute>>().invoke(this)
+                        } else {
+                            TakeoffPageTransitions.pushPop<Scene<TakeoffRoute>>().invoke(this)
+                        }
+                    },
+                    predictivePopTransitionSpec = { _ ->
+                        if (reducedMotion) {
+                            TakeoffPageTransitions.fade<Scene<TakeoffRoute>>().invoke(this)
+                        } else {
+                            TakeoffPageTransitions.predictivePop<Scene<TakeoffRoute>>().invoke(this)
+                        }
+                    },
                     entryProvider = { route ->
                         when (route) {
                             TakeoffRoute.Home -> NavEntry(route) {

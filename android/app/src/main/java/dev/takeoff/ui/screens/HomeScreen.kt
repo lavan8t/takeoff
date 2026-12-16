@@ -1,9 +1,21 @@
 package dev.takeoff.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +63,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -328,20 +342,30 @@ private fun TopHeaderBar(
             shape = CircleShape,
             color = pillContainer,
             contentColor = pillContent,
+            modifier = Modifier.animateContentSize(animationSpec = TakeoffMotion.fastSpatial()),
         ) {
-            Text(
-                text = when {
-                    lastError != null -> "Error"
-                    agentActive -> statusText
-                    !serviceConnected -> "Setup"
-                    !hasApiKey -> "No Key"
-                    else -> "Ready"
+            val statusLabel = when {
+                lastError != null -> "Error"
+                agentActive -> statusText
+                !serviceConnected -> "Setup"
+                !hasApiKey -> "No Key"
+                else -> "Ready"
+            }
+            AnimatedContent(
+                targetState = statusLabel,
+                transitionSpec = {
+                    fadeIn(TakeoffMotion.fastEffects()) togetherWith fadeOut(TakeoffMotion.fastEffects())
                 },
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = Dimens.space10, vertical = Dimens.space4),
-            )
+                label = "header_status_label",
+            ) { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = Dimens.space10, vertical = Dimens.space4),
+                )
+            }
         }
         Spacer(modifier = Modifier.weight(1f))
         Box {
@@ -397,33 +421,66 @@ private fun EmptyGreetingCenter(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val glowColor = if (lastError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val pulse = rememberInfiniteTransition(label = "home_emblem_glow")
+    val glowAlpha by pulse.animateFloat(
+        initialValue = 0.14f,
+        targetValue = 0.28f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = TakeoffMotion.EmphasizedEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "home_emblem_glow_alpha",
+    )
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = Dimens.space24),
+            .padding(horizontal = Dimens.space24)
+            .animateContentSize(animationSpec = TakeoffMotion.spatial()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Dimens.space12),
     ) {
-        Surface(
-            modifier = Modifier.size(52.dp),
-            shape = RoundedCornerShape(18.dp),
-            color = if (lastError != null) {
-                MaterialTheme.colorScheme.errorContainer
-            } else {
-                MaterialTheme.colorScheme.primaryContainer
-            },
-            contentColor = if (lastError != null) {
-                MaterialTheme.colorScheme.onErrorContainer
-            } else {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            },
+        Box(
+            modifier = Modifier
+                .size(84.dp)
+                .drawBehind {
+                    val r = size.minDimension / 2f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                glowColor.copy(alpha = glowAlpha),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width / 2f, size.height / 2f),
+                            radius = r,
+                        ),
+                        radius = r,
+                    )
+                },
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (serviceConnected) Symbols.Bolt else Symbols.AccessibilityNew,
-                    contentDescription = null,
-                    modifier = Modifier.size(28.dp),
-                )
+            Surface(
+                modifier = Modifier.size(52.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = if (lastError != null) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                contentColor = if (lastError != null) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (serviceConnected) Symbols.Bolt else Symbols.AccessibilityNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
             }
         }
 
@@ -637,7 +694,8 @@ private fun BottomComposerBar(
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 68.dp),
+                .defaultMinSize(minHeight = 68.dp)
+                .animateContentSize(animationSpec = TakeoffMotion.spatial()),
             shape = RoundedCornerShape(34.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -703,8 +761,10 @@ private fun BottomComposerBar(
 
                 AnimatedVisibility(
                     visible = hasDraft && canType,
-                    enter = fadeIn(TakeoffMotion.fastEffects()),
-                    exit = fadeOut(TakeoffMotion.fastEffects()),
+                    enter = scaleIn(initialScale = 0.78f, animationSpec = TakeoffMotion.fastSpatial()) +
+                        fadeIn(TakeoffMotion.fastEffects()),
+                    exit = scaleOut(targetScale = 0.78f, animationSpec = TakeoffMotion.fastSpatial()) +
+                        fadeOut(TakeoffMotion.fastEffects()),
                 ) {
                     val sendInteraction = rememberTactileInteractionSource(HapticTier.Standard)
                     FilledIconButton(

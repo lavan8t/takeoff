@@ -3,6 +3,12 @@ package dev.takeoff.ui.screens
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -46,6 +52,7 @@ import dev.takeoff.ui.components.rememberTactileInteractionSource
 import dev.takeoff.ui.icons.Symbols
 import dev.takeoff.ui.theme.Dimens
 import dev.takeoff.ui.theme.LocalTakeoffTextStyles
+import dev.takeoff.ui.theme.TakeoffMotion
 import dev.takeoff.ui.theme.getGroupedItemShape
 
 private data class SetupStep(
@@ -230,10 +237,19 @@ fun SetupScreen(
                             onClick = step.onAction,
                             shapes = ButtonDefaults.shapes(),
                             interactionSource = interactionSource,
+                            modifier = Modifier.animateContentSize(animationSpec = TakeoffMotion.fastSpatial()),
                         ) {
-                            if (step.completed) {
-                                Icon(Symbols.Check, contentDescription = null)
-                                Spacer(modifier = Modifier.width(Dimens.space4))
+                            AnimatedVisibility(
+                                visible = step.completed,
+                                enter = scaleIn(initialScale = 0.7f, animationSpec = TakeoffMotion.fastSpatial()) +
+                                    fadeIn(TakeoffMotion.fastEffects()),
+                                exit = scaleOut(targetScale = 0.7f, animationSpec = TakeoffMotion.fastSpatial()) +
+                                    fadeOut(TakeoffMotion.fastEffects()),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Symbols.Check, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(Dimens.space4))
+                                }
                             }
                             Text(step.actionLabel)
                         }

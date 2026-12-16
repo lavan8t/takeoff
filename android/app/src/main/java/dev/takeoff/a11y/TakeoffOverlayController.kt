@@ -78,7 +78,7 @@ class TakeoffOverlayController(
         if (containerView != null) return
 
         val density = context.resources.displayMetrics.density
-        val topOffsetPx = (40f * density).toInt()
+        val topOffsetPx = (28f * density).toInt()
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
         val params = WindowManager.LayoutParams(

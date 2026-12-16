@@ -2,10 +2,13 @@ package dev.takeoff.ui.theme
 
 import android.app.Activity
 import android.provider.Settings
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -35,6 +38,23 @@ val TakeoffExpressiveShapes = Shapes(
 val TakeoffMotionScheme: MotionScheme = MotionScheme.expressive()
 
 object TakeoffMotion {
+    val EmphasizedEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+    val EmphasizedDecelerateEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+    val EmphasizedAccelerateEasing = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
+
+    const val DurationEmphasized = 500
+    const val DurationEmphasizedDecelerate = 400
+    const val DurationEmphasizedAccelerate = 200
+
+    fun <T> emphasized(durationMillis: Int = DurationEmphasized): TweenSpec<T> =
+        tween(durationMillis = durationMillis, easing = EmphasizedEasing)
+
+    fun <T> emphasizedEnter(durationMillis: Int = DurationEmphasizedDecelerate): TweenSpec<T> =
+        tween(durationMillis = durationMillis, easing = EmphasizedDecelerateEasing)
+
+    fun <T> emphasizedExit(durationMillis: Int = DurationEmphasizedAccelerate): TweenSpec<T> =
+        tween(durationMillis = durationMillis, easing = EmphasizedAccelerateEasing)
+
     fun <T> spatial(): FiniteAnimationSpec<T> = TakeoffMotionScheme.defaultSpatialSpec()
     fun <T> fastSpatial(): FiniteAnimationSpec<T> = TakeoffMotionScheme.fastSpatialSpec()
     fun <T> slowSpatial(): FiniteAnimationSpec<T> = TakeoffMotionScheme.slowSpatialSpec()
@@ -44,6 +64,9 @@ object TakeoffMotion {
 
     fun <T> spatialOrSnap(reducedMotion: Boolean): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else spatial()
+
+    fun <T> effectsOrSnap(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else effects()
 
     fun <T> bouncy(): FiniteAnimationSpec<T> = spring(
         dampingRatio = Spring.DampingRatioLowBouncy,
